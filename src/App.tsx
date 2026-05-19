@@ -602,7 +602,7 @@ function GroupSection({
 
       <div
         className={clsx(
-          'grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]',
+          'grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] bg-white ',
           group.collapsed ? 'grid-rows-[0fr] opacity-60' : 'mt-3 grid-rows-[1fr] opacity-100',
         )}
       >
@@ -759,7 +759,7 @@ function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: Bookmark
       <a
         href={bookmark.url}
         title={bookmark.name}
-        className="flex min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 pr-7 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/5 transition-[box-shadow,outline-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:shadow-[var(--card-shadow-strong)] [@media(hover:hover)]:hover:outline-black/8"
+        className="flex min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 pr-7 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/5 transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
       >
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
         <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
