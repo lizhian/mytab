@@ -29,6 +29,7 @@ _Avoid_: Main panel, board
 - A **Space** contains zero or more **Groups**.
 - A **Group** contains zero or more **Saved tabs**.
 - A **Browser tab** becomes a **Saved tab** when the user collects it into a **Group**.
+- A **Saved tab** can be reordered within a **Group** or moved to another **Group** in the same **Space**.
 - The **Content stage** shows exactly one active **Space** at a time.
 
 ## Example dialogue

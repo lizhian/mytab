@@ -15,7 +15,7 @@ import clsx from 'clsx'
 import {
   ChevronDown,
   FolderPlus,
-  LayoutPanelLeft,
+  Globe,
   Plus,
   RefreshCw,
   Sparkles,
@@ -29,12 +29,24 @@ import {
   type BrowserTab,
 } from './lib/chrome-tabs'
 import { createBookmarkFromDraft, createBookmarkFromTab, loadState, saveState } from './lib/persistence'
-import type { BookmarkDraft, DropTarget, Group, Space, WorkspaceState } from './types'
+import type { Bookmark, BookmarkDraft, DropTarget, Group, Space, WorkspaceState } from './types'
+
+type ActiveDragItem =
+  | {
+      type: 'browser-tab'
+      tab: BrowserTab
+    }
+  | {
+      type: 'saved-tab'
+      bookmark: Bookmark
+      groupId: string
+      index: number
+    }
 
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null)
   const [browserTabs, setBrowserTabs] = useState<BrowserTab[]>([])
-  const [activeDragTab, setActiveDragTab] = useState<BrowserTab | null>(null)
+  const [activeDragItem, setActiveDragItem] = useState<ActiveDragItem | null>(null)
   const [dragTarget, setDragTarget] = useState<DropTarget | null>(null)
   const [spaceComposerOpen, setSpaceComposerOpen] = useState(false)
   const [groupComposerOpen, setGroupComposerOpen] = useState(false)
@@ -114,12 +126,31 @@ function App() {
   const browserTabCount = browserTabs.length
 
   const onDragStart = (event: DragStartEvent) => {
-    const tab = event.active.data.current?.tab as BrowserTab | undefined
-    setActiveDragTab(tab ?? null)
+    const data = event.active.data.current
+
+    if (data?.type === 'browser-tab') {
+      setActiveDragItem({
+        type: 'browser-tab',
+        tab: data.tab as BrowserTab,
+      })
+      return
+    }
+
+    if (data?.type === 'saved-tab') {
+      setActiveDragItem({
+        type: 'saved-tab',
+        bookmark: data.bookmark as Bookmark,
+        groupId: String(data.groupId),
+        index: Number(data.index),
+      })
+      return
+    }
+
+    setActiveDragItem(null)
   }
 
   const onDragOver = (event: DragOverEvent) => {
-    if (!activeSpace || !activeDragTab) {
+    if (!activeSpace || !activeDragItem) {
       setDragTarget(null)
       return
     }
@@ -128,8 +159,8 @@ function App() {
   }
 
   const onDragEnd = async (event: DragEndEvent) => {
-    if (!workspace || !activeSpace || !activeDragTab) {
-      setActiveDragTab(null)
+    if (!workspace || !activeSpace || !activeDragItem) {
+      setActiveDragItem(null)
       setDragTarget(null)
       return
     }
@@ -137,24 +168,34 @@ function App() {
     const target = resolveDropTarget(activeSpace, event.over?.data.current)
 
     if (target) {
-      const bookmark = createBookmarkFromTab(activeDragTab)
-      const nextState = insertBookmark(workspace, activeSpace.id, target.groupId, target.index, bookmark)
-      setWorkspace(nextState)
+      if (activeDragItem.type === 'browser-tab') {
+        const bookmark = createBookmarkFromTab(activeDragItem.tab)
+        const nextState = insertBookmark(workspace, activeSpace.id, target.groupId, target.index, bookmark)
+        setWorkspace(nextState)
 
-      try {
-        await removeBrowserTab(activeDragTab.id)
-      } finally {
-        const tabs = await getOpenTabs()
-        setBrowserTabs(tabs)
+        try {
+          await removeBrowserTab(activeDragItem.tab.id)
+        } finally {
+          const tabs = await getOpenTabs()
+          setBrowserTabs(tabs)
+        }
+      } else {
+        setWorkspace((current) => {
+          if (!current) {
+            return current
+          }
+
+          return moveSavedTab(current, activeSpace.id, activeDragItem, target)
+        })
       }
     }
 
-    setActiveDragTab(null)
+    setActiveDragItem(null)
     setDragTarget(null)
   }
 
   const onDragCancel = () => {
-    setActiveDragTab(null)
+    setActiveDragItem(null)
     setDragTarget(null)
   }
 
@@ -328,19 +369,16 @@ function App() {
       <div className="h-screen overflow-hidden bg-[var(--canvas)] text-[var(--text)]">
         <div className="grid h-screen min-w-[960px] grid-cols-[216px_minmax(0,1fr)_292px] overflow-hidden">
           <aside className="flex h-screen min-h-0 flex-col overflow-hidden border-r border-black/6 bg-[var(--sidebar)]">
-            <div className="shrink-0 flex items-center justify-between px-4 py-3">
-              <div>
-                <p className="text-[11px] uppercase tracking-[0.08em] text-[var(--muted)]">mytab</p>
-                <h1 className="mt-0.5 text-[18px] font-semibold tracking-[-0.012em] text-[var(--text-strong)] [text-wrap:balance]">
-                  空间列表
-                </h1>
-              </div>
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2.5">
+              <h1 className="text-[15px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
+                空间
+              </h1>
               <IconButton ariaLabel="新建空间" onClick={() => setSpaceComposerOpen(true)}>
-                <Plus className="size-4" />
+                <Plus className="size-3.5" />
               </IconButton>
             </div>
 
-            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
               <div className="space-y-1">
                 {workspace.spaces.map((space) => (
                   <button
@@ -383,28 +421,18 @@ function App() {
                 </div>
               ) : null}
             </div>
-
-            <div className="shrink-0 border-t border-black/6 px-4 py-3 text-xs text-[var(--muted)]">
-              个人高频标签收纳
-            </div>
           </aside>
 
           <main id="main-content" className="h-screen min-h-0 overflow-hidden bg-[var(--surface)]">
             <div className="flex h-full min-h-0 flex-col overflow-hidden">
-              <header className="shrink-0 border-b border-black/6 px-5 py-3">
+              <header className="shrink-0 border-b border-black/6 px-4 py-2.5">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-[11px] uppercase tracking-[0.08em] text-[var(--muted)]">
-                      <LayoutPanelLeft className="size-3.5" />
-                      当前空间
-                    </div>
-                    <div className="mt-1.5 flex items-center gap-2.5">
-                      <h2 className="truncate text-[22px] font-semibold tracking-[-0.012em] text-[var(--text-strong)] [text-wrap:balance]">
-                        {activeSpace.name}
-                      </h2>
-                      <div className="rounded-full bg-[var(--panel)] px-2.5 py-0.5 text-xs text-[var(--muted)] [font-variant-numeric:tabular-nums]">
-                        {activeSpace.groups.length} 组 / {countBookmarks(activeSpace)} 个标签
-                      </div>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <h2 className="truncate text-[20px] font-semibold tracking-[-0.012em] text-[var(--text-strong)] [text-wrap:balance]">
+                      {activeSpace.name}
+                    </h2>
+                    <div className="rounded-full bg-[var(--panel)] px-2 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+                      {activeSpace.groups.length} 组 / {countBookmarks(activeSpace)} 个标签
                     </div>
                   </div>
 
@@ -412,7 +440,7 @@ function App() {
                     <button
                       type="button"
                       onClick={() => setGroupComposerOpen((value) => !value)}
-                      className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[var(--panel)] px-3 text-[13px] font-medium text-[var(--text-strong)] shadow-[var(--card-shadow)] transition-[background-color,transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[var(--panel)] px-2.5 text-[13px] font-medium text-[var(--text-strong)] shadow-[var(--card-shadow)] transition-[background-color,transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
                     >
                       <FolderPlus className="size-3.5" />
                       新建分组
@@ -433,7 +461,7 @@ function App() {
                 ) : null}
               </header>
 
-              <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 py-3">
                 {activeSpace.groups.length === 0 ? (
                   <div className="flex min-h-[260px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] px-5">
                     <div className="max-w-sm text-center">
@@ -448,9 +476,9 @@ function App() {
                       <GroupSection
                         key={group.id}
                         group={group}
+                        activeDragItem={activeDragItem}
+                        dragTarget={dragTarget}
                         isAddingBookmark={bookmarkComposerGroupId === group.id}
-                        previewTab={dragTarget?.groupId === group.id ? activeDragTab : null}
-                        previewIndex={dragTarget?.groupId === group.id ? dragTarget.index : null}
                         onAddBookmark={() => setBookmarkComposerGroupId(group.id)}
                         onCancelBookmark={() => setBookmarkComposerGroupId(null)}
                         onCreateBookmark={(draft) => handleAddBookmark(group.id, draft)}
@@ -465,14 +493,10 @@ function App() {
           </main>
 
           <aside className="flex h-screen min-h-0 flex-col overflow-hidden border-l border-black/6 bg-[var(--sidebar)]">
-            <div className="shrink-0 flex items-center justify-between px-4 py-3">
-              <div>
-                <p className="text-[11px] uppercase tracking-[0.08em] text-[var(--muted)]">浏览器会话</p>
-                <h2 className="mt-0.5 text-[18px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
-                  当前标签
-                </h2>
-              </div>
-
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2.5">
+              <h2 className="text-[15px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
+                当前标签
+              </h2>
               <div className="flex items-center gap-2">
                 <div className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] text-[var(--muted)] shadow-[var(--card-shadow)] [font-variant-numeric:tabular-nums]">
                   {browserTabCount}
@@ -483,7 +507,7 @@ function App() {
               </div>
             </div>
 
-            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-3 pb-4">
+            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
               {browserTabs.length === 0 ? (
                 <div className="flex h-full min-h-[200px] items-center justify-center rounded-md border border-dashed border-black/10 bg-white/60 px-5 text-center text-sm text-[var(--muted)]">
                   当前窗口没有可收纳的网页标签
@@ -501,7 +525,13 @@ function App() {
       </div>
 
       <DragOverlay dropAnimation={null}>
-        {activeDragTab ? <DragPreviewCard tab={activeDragTab} /> : null}
+        {activeDragItem ? (
+          activeDragItem.type === 'browser-tab' ? (
+            <DragPreviewCard tab={activeDragItem.tab} />
+          ) : (
+            <SavedTabDragPreviewCard bookmark={activeDragItem.bookmark} />
+          )
+        ) : null}
       </DragOverlay>
     </DndContext>
   )
@@ -509,9 +539,9 @@ function App() {
 
 type GroupSectionProps = {
   group: Group
+  activeDragItem: ActiveDragItem | null
+  dragTarget: DropTarget | null
   isAddingBookmark: boolean
-  previewTab: BrowserTab | null
-  previewIndex: number | null
   onAddBookmark: () => void
   onCancelBookmark: () => void
   onCreateBookmark: (draft: BookmarkDraft) => void
@@ -521,9 +551,9 @@ type GroupSectionProps = {
 
 function GroupSection({
   group,
+  activeDragItem,
+  dragTarget,
   isAddingBookmark,
-  previewTab,
-  previewIndex,
   onAddBookmark,
   onCancelBookmark,
   onCreateBookmark,
@@ -538,8 +568,7 @@ function GroupSection({
     },
   })
 
-  const previewItems =
-    previewTab && previewIndex !== null ? withPreviewCard(group, previewTab, previewIndex) : group.items
+  const previewItems = buildPreviewItems(group, activeDragItem, dragTarget)
 
   return (
     <section className="border-b border-black/6 pb-4 last:border-b-0">
@@ -626,7 +655,7 @@ type BrowserTabCardProps = {
 function BrowserTabCard({ tab }: BrowserTabCardProps) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: `tab:${tab.id}`,
-    data: { tab },
+    data: { type: 'browser-tab', tab },
   })
 
   const style = transform
@@ -641,18 +670,17 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
       type="button"
       style={style}
       className={clsx(
-        'flex w-full min-h-[60px] items-start gap-2.5 rounded-md bg-white px-2.5 py-2.5 text-left shadow-[var(--card-shadow)] transition-[transform,box-shadow,opacity,background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 active:scale-[0.95] touch-manipulation',
+        'flex w-full min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow)] transition-[background-color,box-shadow,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 active:scale-[0.95] touch-manipulation',
         isDragging
           ? 'cursor-grabbing opacity-70 shadow-[var(--card-shadow-strong)]'
-          : 'cursor-grab [@media(hover:hover)]:hover:-translate-y-0.5 [@media(hover:hover)]:hover:shadow-[var(--card-shadow-strong)]',
+          : 'cursor-grab [@media(hover:hover)]:hover:bg-[var(--surface-muted)]',
       )}
       {...listeners}
       {...attributes}
     >
       <SiteIcon src={tab.favIconUrl} label={tab.title} />
-      <div className="min-w-0 flex-1">
-        <div className="line-clamp-2 text-[13px] font-medium leading-5 text-[var(--text-strong)]">{tab.title}</div>
-        <div className="mt-1 truncate text-xs text-[var(--muted)]">{formatDomain(tab.url)}</div>
+      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+        {tab.title}
       </div>
     </button>
   )
@@ -660,11 +688,19 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
 
 function DragPreviewCard({ tab }: BrowserTabCardProps) {
   return (
-    <div className="flex min-h-[60px] w-[272px] items-start gap-2.5 rounded-md bg-white px-2.5 py-2.5 text-left shadow-[var(--card-shadow-strong)]">
+    <div className="flex min-h-[46px] w-[272px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow-strong)]">
       <SiteIcon src={tab.favIconUrl} label={tab.title} />
-      <div className="min-w-0 flex-1">
-        <div className="line-clamp-2 text-[13px] font-medium leading-5 text-[var(--text-strong)]">{tab.title}</div>
-        <div className="mt-1 truncate text-xs text-[var(--muted)]">{formatDomain(tab.url)}</div>
+      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">{tab.title}</div>
+    </div>
+  )
+}
+
+function SavedTabDragPreviewCard({ bookmark }: { bookmark: Bookmark }) {
+  return (
+    <div className="flex min-h-[46px] w-[272px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow-strong)]">
+      <SiteIcon src={bookmark.icon} label={bookmark.name} />
+      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+        {bookmark.name}
       </div>
     </div>
   )
@@ -678,7 +714,7 @@ type BookmarkDropTargetCardProps = {
 }
 
 function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: BookmarkDropTargetCardProps) {
-  const { setNodeRef, isOver } = useDroppable({
+  const { setNodeRef: setDroppableNodeRef, isOver } = useDroppable({
     id: `bookmark:${bookmark.id}`,
     data: {
       type: 'bookmark-target',
@@ -687,21 +723,46 @@ function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: Bookmark
     },
   })
 
+  const { attributes, listeners, setNodeRef: setDraggableNodeRef, transform, isDragging } = useDraggable({
+    id: `saved-tab:${bookmark.id}`,
+    data: {
+      type: 'saved-tab',
+      bookmark,
+      groupId,
+      index,
+    },
+  })
+
+  const style = transform
+    ? {
+        transform: `translate3d(${transform.x}px, ${transform.y}px, 0)`,
+      }
+    : undefined
+
+  const setNodeRef = (node: HTMLElement | null) => {
+    setDroppableNodeRef(node)
+    setDraggableNodeRef(node)
+  }
+
   return (
     <div
       ref={setNodeRef}
+      style={style}
       className={clsx(
-        'group relative transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
-        isOver ? 'scale-[1.02]' : '',
+        'group relative transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
+        isOver ? 'opacity-80' : '',
+        isDragging ? 'opacity-35' : '',
       )}
+      {...listeners}
+      {...attributes}
     >
       <a
         href={bookmark.url}
         title={bookmark.name}
-        className="flex min-h-[54px] items-center gap-2.5 rounded-md bg-white px-2.5 py-2 pr-8 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/6 transition-[transform,box-shadow,background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:-translate-y-0.5 [@media(hover:hover)]:hover:shadow-[var(--card-shadow-strong)]"
+        className="flex min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 pr-7 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/5 transition-[box-shadow,outline-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:shadow-[var(--card-shadow-strong)] [@media(hover:hover)]:hover:outline-black/8"
       >
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
-        <span className="line-clamp-2 min-w-0 text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+        <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
           {bookmark.name}
         </span>
       </a>
@@ -720,10 +781,10 @@ function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: Bookmark
 
 function PreviewBookmarkCard({ bookmark }: { bookmark: Group['items'][number] }) {
   return (
-    <div className="min-h-[54px] rounded-md border border-dashed border-[var(--accent)]/35 bg-[var(--accent-soft)] p-1.5 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)] transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]">
-      <div className="flex h-full items-center gap-2.5 rounded-[5px] bg-white/72 px-2 text-left">
+    <div className="min-h-[46px] rounded-md border border-dashed border-[var(--accent)]/35 bg-[var(--accent-soft)] p-1 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)] transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]">
+      <div className="flex h-full items-center gap-2 rounded-[5px] bg-white/72 px-2 text-left">
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
-        <span className="line-clamp-2 min-w-0 text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+        <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
           {bookmark.name}
         </span>
       </div>
@@ -829,12 +890,15 @@ function BookmarkComposer({
 }
 
 function SiteIcon({ src, label }: { src?: string; label: string }) {
-  const fallback = label.trim().charAt(0).toUpperCase() || '•'
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
-  if (!src) {
+  if (!src || failedSrc === src) {
     return (
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-[var(--panel)] text-xs font-semibold text-[var(--text-strong)] outline outline-1 outline-black/6">
-        {fallback}
+      <div
+        className="flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--panel)] text-[var(--muted)] outline outline-1 outline-black/6"
+        aria-label={label}
+      >
+        <Globe className="size-3.5" />
       </div>
     )
   }
@@ -843,10 +907,11 @@ function SiteIcon({ src, label }: { src?: string; label: string }) {
     <img
       src={src}
       alt=""
-      width={32}
-      height={32}
-      className="size-8 shrink-0 rounded-md bg-[var(--panel)] object-cover p-1.5 outline outline-1 outline-black/6"
+      width={28}
+      height={28}
+      className="size-7 shrink-0 rounded-md bg-[var(--panel)] object-cover p-1 outline outline-1 outline-black/6"
       loading="lazy"
+      onError={() => setFailedSrc(src)}
     />
   )
 }
@@ -870,6 +935,35 @@ function IconButton({
       {children}
     </button>
   )
+}
+
+function buildPreviewItems(
+  group: Group,
+  activeDragItem: ActiveDragItem | null,
+  dragTarget: DropTarget | null,
+) {
+  if (!activeDragItem || !dragTarget) {
+    return group.items
+  }
+
+  if (activeDragItem.type === 'browser-tab') {
+    if (dragTarget.groupId !== group.id) {
+      return group.items
+    }
+
+    return insertPreviewItem(group.items, createBookmarkFromTab(activeDragItem.tab), dragTarget.index)
+  }
+
+  const nextItems =
+    group.id === activeDragItem.groupId
+      ? group.items.filter((item) => item.id !== activeDragItem.bookmark.id)
+      : group.items
+
+  if (dragTarget.groupId !== group.id) {
+    return nextItems
+  }
+
+  return insertPreviewItem(nextItems, activeDragItem.bookmark, getAdjustedDropIndex(activeDragItem, dragTarget))
 }
 
 function resolveDropTarget(
@@ -898,6 +992,18 @@ function resolveDropTarget(
   }
 
   return null
+}
+
+function getAdjustedDropIndex(activeDragItem: ActiveDragItem, target: DropTarget) {
+  if (
+    activeDragItem.type === 'saved-tab' &&
+    activeDragItem.groupId === target.groupId &&
+    activeDragItem.index < target.index
+  ) {
+    return target.index - 1
+  }
+
+  return target.index
 }
 
 function insertBookmark(
@@ -936,14 +1042,71 @@ function insertBookmark(
   }
 }
 
-function withPreviewCard(group: Group, tab: BrowserTab, previewIndex: number) {
+function moveSavedTab(
+  workspace: WorkspaceState,
+  spaceId: string,
+  activeDragItem: Extract<ActiveDragItem, { type: 'saved-tab' }>,
+  target: DropTarget,
+) {
+  const sourceSpace = workspace.spaces.find((space) => space.id === spaceId)
+  const sourceGroup = sourceSpace?.groups.find((group) => group.id === activeDragItem.groupId)
+  const sourceItem = sourceGroup?.items.find((item) => item.id === activeDragItem.bookmark.id)
+
+  if (!sourceItem) {
+    return workspace
+  }
+
+  const insertionIndex = Math.max(0, getAdjustedDropIndex(activeDragItem, target))
+
+  if (activeDragItem.groupId === target.groupId && insertionIndex === activeDragItem.index) {
+    return workspace
+  }
+
+  return {
+    ...workspace,
+    spaces: workspace.spaces.map((space) => {
+      if (space.id !== spaceId) {
+        return space
+      }
+
+      const groupsWithoutSource = space.groups.map((group) =>
+        group.id === activeDragItem.groupId
+          ? {
+              ...group,
+              items: group.items.filter((item) => item.id !== activeDragItem.bookmark.id),
+            }
+          : group,
+      )
+
+      return {
+        ...space,
+        groups: groupsWithoutSource.map((group) => {
+          if (group.id !== target.groupId) {
+            return group
+          }
+
+          const nextItems = [...group.items]
+          nextItems.splice(Math.min(insertionIndex, nextItems.length), 0, sourceItem)
+
+          return {
+            ...group,
+            collapsed: false,
+            items: nextItems,
+          }
+        }),
+      }
+    }),
+  }
+}
+
+function insertPreviewItem(items: Group['items'], bookmark: Bookmark, index: number) {
   const previewBookmark = {
-    ...createBookmarkFromTab(tab),
+    ...bookmark,
     id: '__preview__',
   }
 
-  const nextItems = [...group.items]
-  const insertionIndex = Math.max(0, Math.min(previewIndex, nextItems.length))
+  const nextItems = [...items]
+  const insertionIndex = Math.max(0, Math.min(index, nextItems.length))
   nextItems.splice(insertionIndex, 0, previewBookmark)
 
   return nextItems
@@ -951,14 +1114,6 @@ function withPreviewCard(group: Group, tab: BrowserTab, previewIndex: number) {
 
 function countBookmarks(space: Space) {
   return space.groups.reduce((total, group) => total + group.items.length, 0)
-}
-
-function formatDomain(url: string) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, '')
-  } catch {
-    return url
-  }
 }
 
 export default App
