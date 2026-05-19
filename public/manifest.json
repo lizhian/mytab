@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "mytab",
+  "description": "A compact new tab workspace for collecting and organizing your current browser tabs.",
+  "version": "0.1.0",
+  "permissions": ["tabs", "storage"],
+  "chrome_url_overrides": {
+    "newtab": "index.html"
+  }
+}
