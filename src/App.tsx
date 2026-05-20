@@ -564,9 +564,9 @@ function App() {
               <h1 className="text-[15px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
                 空间
               </h1>
-              <IconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
+              <PlainIconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
                 <Plus className="size-3.5" />
-              </IconButton>
+              </PlainIconButton>
             </div>
 
             <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
@@ -755,6 +755,8 @@ function SpaceCard({
   onStartRename,
   space,
 }: SpaceCardProps) {
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
+
   const { setNodeRef: setDroppableNodeRef, isOver } = useDroppable({
     id: `space:${space.id}`,
     data: {
@@ -787,6 +789,7 @@ function SpaceCard({
     <div
       ref={setNodeRef}
       style={style}
+      data-space-menu-root={space.id}
       className={clsx(
         'group relative rounded-md transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
         isActive ? 'bg-[var(--surface)] shadow-[var(--card-shadow)]' : '',
@@ -813,7 +816,6 @@ function SpaceCard({
       </button>
 
       <div
-        data-space-menu-root={space.id}
         className="absolute right-1.5 top-1/2 z-30 flex -translate-y-1/2 items-center gap-1"
       >
         <button
@@ -821,39 +823,46 @@ function SpaceCard({
           aria-label={`${space.name} 设置`}
           onClick={(event) => {
             event.stopPropagation()
+            const rect = event.currentTarget.getBoundingClientRect()
+            setMenuPosition({
+              left: rect.right + 6,
+              top: Math.min(Math.max(8, rect.top - 4), window.innerHeight - 132),
+            })
             onOpenMenu()
           }}
           className={clsx(
-            'inline-flex size-6 items-center justify-center rounded-md bg-[var(--surface)]/96 text-[var(--muted)] shadow-[var(--card-shadow)] transition-[opacity,color,background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:bg-white [@media(hover:hover)]:hover:text-[var(--text-strong)]',
+            'inline-flex size-6 items-center justify-center rounded-md text-[var(--muted)] transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]',
             isMenuOpen ? 'opacity-100' : 'opacity-0',
           )}
         >
           <MoreHorizontal className="size-3.5" />
         </button>
-
-        {isMenuOpen ? (
-          <div className="absolute right-0 top-7 z-50 w-[7.25rem] rounded-md bg-white p-1 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
-            <MenuAction
-              icon={<Pencil className="size-3.5" />}
-              label="更改名称"
-              onClick={() => onStartRename()}
-            />
-            <MenuAction
-              disabled
-              icon={<Globe className="size-3.5" />}
-              label="导出空间"
-              onClick={() => undefined}
-            />
-            <MenuAction
-              disabled={isDeletingDisabled}
-              icon={<Trash2 className="size-3.5" />}
-              label="删除空间"
-              onClick={() => onDelete()}
-            />
-          </div>
-        ) : null}
       </div>
 
+      {isMenuOpen && menuPosition ? (
+        <div
+          style={{ left: menuPosition.left, top: menuPosition.top }}
+          className="fixed z-50 w-[6.75rem] rounded-md bg-white p-1 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6"
+        >
+          <MenuAction
+            icon={<Pencil className="size-3.5" />}
+            label="更改名称"
+            onClick={() => onStartRename()}
+          />
+          <MenuAction
+            disabled
+            icon={<Globe className="size-3.5" />}
+            label="导出空间"
+            onClick={() => undefined}
+          />
+          <MenuAction
+            disabled={isDeletingDisabled}
+            icon={<Trash2 className="size-3.5" />}
+            label="删除空间"
+            onClick={() => onDelete()}
+          />
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -1362,27 +1371,6 @@ function SiteIcon({ src, label }: { src?: string; label: string }) {
       loading="lazy"
       onError={() => setFailedSrc(src)}
     />
-  )
-}
-
-function IconButton({
-  ariaLabel,
-  children,
-  onClick,
-}: {
-  ariaLabel: string
-  children: ReactNode
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={ariaLabel}
-      onClick={onClick}
-      className="inline-flex size-8 items-center justify-center rounded-md bg-white text-[var(--muted)] shadow-[var(--card-shadow)] transition-[background-color,color,transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:text-[var(--text-strong)] [@media(hover:hover)]:hover:shadow-[var(--card-shadow-strong)]"
-    >
-      {children}
-    </button>
   )
 }
 
