@@ -23,6 +23,10 @@ export type WorkspaceState = {
   spaces: Space[]
 }
 
+export type SpaceDropTarget = {
+  index: number
+}
+
 export type BookmarkDraft = {
   name: string
   url: string

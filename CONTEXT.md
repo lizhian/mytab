@@ -29,13 +29,18 @@ _Avoid_: Main panel, board
 - A **Space** contains zero or more **Groups**.
 - A **Group** contains zero or more **Saved tabs**.
 - A **Browser tab** becomes a **Saved tab** when the user collects it into a **Group**.
+- Multiple **Browser tabs** can be collected together into a new timestamp-named **Group**.
 - A **Saved tab** can be reordered within a **Group** or moved to another **Group** in the same **Space**.
+- A **Space** can be reordered within the workspace.
 - The **Content stage** shows exactly one active **Space** at a time.
 
 ## Example dialogue
 
 > **Dev:** "When a **Browser tab** is dragged into a **Group**, should it stay open in the browser?"
 > **Domain expert:** "No — once it becomes a **Saved tab**, remove the original **Browser tab** from the session."
+
+> **Dev:** "When all current **Browser tabs** are collected into a new **Group**, should those tabs stay open in the browser?"
+> **Domain expert:** "No — bulk collection follows the same rule as single-tab collection: remove the original **Browser tabs** from the session."
 
 ## Flagged ambiguities
 
