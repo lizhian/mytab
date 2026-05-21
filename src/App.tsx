@@ -16,12 +16,16 @@ import {
 import clsx from 'clsx'
 import {
   ChevronDown,
+  CircleAlert,
   Cloud,
+  CloudDownload,
+  CloudUpload,
   Download,
   ExternalLink,
   FolderPlus,
   Globe,
   GripVertical,
+  ListFilter,
   ListTree,
   MoreHorizontal,
   Pencil,
@@ -37,6 +41,7 @@ import {
 import { forwardRef, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getOpenTabs,
+  organizeOpenTabsByDomain,
   openUrlsInBackground,
   removeBrowserTab,
   subscribeToTabChanges,
@@ -153,8 +158,10 @@ function App() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [isReady, setIsReady] = useState(false)
   const [s3SyncSettings, setS3SyncSettings] = useState<S3SyncSettings>(defaultS3SyncSettings)
-  const [isS3Syncing, setIsS3Syncing] = useState(false)
+  const [s3Operation, setS3Operation] = useState<'backup' | 'pull' | 'push' | null>(null)
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
   const hasLoadedRef = useRef(false)
+  const isS3SyncingRef = useRef(false)
   const suppressS3DirtyUntilRef = useRef(0)
   const workspaceRef = useRef<WorkspaceState | null>(null)
   const backupFileInputRef = useRef<HTMLInputElement | null>(null)
@@ -180,8 +187,12 @@ function App() {
     setS3SyncSettings(nextSettings)
   }, [])
 
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message)
+  }, [])
+
   const markS3Dirty = useCallback(async () => {
-    if (!s3SyncSettings.enabled || Date.now() < suppressS3DirtyUntilRef.current) {
+    if (Date.now() < suppressS3DirtyUntilRef.current) {
       return
     }
 
@@ -192,73 +203,134 @@ function App() {
     await updateS3SyncSettings(nextSettings)
   }, [s3SyncSettings, updateS3SyncSettings])
 
-  const performS3Sync = useCallback(async () => {
+  const pushLocalToS3 = useCallback(async () => {
     const currentWorkspace = workspaceRef.current
-    if (!currentWorkspace || isS3Syncing || !hasS3SyncSupport()) {
+    if (!currentWorkspace || isS3SyncingRef.current || !hasS3SyncSupport()) {
       return
     }
 
     const settings = await loadS3SyncSettings()
     setS3SyncSettings(settings)
 
-    if (!settings.enabled || !isCompleteS3Config(settings.config)) {
+    if (!isCompleteS3Config(settings.config)) {
+      await updateS3SyncSettings({
+        ...settings,
+        lastError: '请先完成 S3 配置',
+      })
       return
     }
 
-    setIsS3Syncing(true)
+    isS3SyncingRef.current = true
+    setS3Operation('push')
 
     try {
-      const remoteBackup = await fetchRemoteWorkspaceBackup(settings.config)
-      const knownVersion = Math.max(
-        settings.lastAppliedRemoteVersion ?? 0,
-        settings.lastUploadedVersion ?? 0,
-      )
-      const remoteIsNewer = !!remoteBackup && remoteBackup.version > knownVersion
-
-      if (remoteBackup && remoteIsNewer && settings.dirty) {
-        await updateS3SyncSettings({
-          ...settings,
-          conflictRemoteVersion: remoteBackup.version,
-          lastError: undefined,
-        })
-        return
-      }
-
-      if (remoteBackup && remoteIsNewer) {
-        suppressS3DirtyUntilRef.current = Date.now() + 3000
-        await applyRemoteWorkspaceBackup(remoteBackup)
-        await reloadWorkspace()
-        await updateS3SyncSettings({
-          ...settings,
-          dirty: false,
-          lastAppliedRemoteVersion: remoteBackup.version,
-          conflictRemoteVersion: undefined,
-          lastSyncedAt: new Date().toISOString(),
-          lastError: undefined,
-        })
-        return
-      }
-
-      if (settings.dirty) {
-        const backup = await uploadWorkspaceSnapshot(settings.config, currentWorkspace)
-        await updateS3SyncSettings({
-          ...settings,
-          dirty: false,
-          lastUploadedVersion: backup.version,
-          conflictRemoteVersion: undefined,
-          lastSyncedAt: new Date().toISOString(),
-          lastError: undefined,
-        })
-      }
+      const backup = await uploadWorkspaceSnapshot(settings.config, currentWorkspace)
+      await updateS3SyncSettings({
+        ...settings,
+        dirty: false,
+        lastUploadedVersion: backup.version,
+        conflictRemoteVersion: undefined,
+        lastSyncedAt: new Date().toISOString(),
+        lastError: undefined,
+      })
+      showToast('同步成功：本地已覆盖远程')
     } catch (error) {
       await updateS3SyncSettings({
         ...settings,
-        lastError: error instanceof Error ? error.message : 'S3 同步失败',
+        lastError: error instanceof Error ? error.message : '本地覆盖远程失败',
       })
     } finally {
-      setIsS3Syncing(false)
+      isS3SyncingRef.current = false
+      setS3Operation(null)
     }
-  }, [isS3Syncing, reloadWorkspace, updateS3SyncSettings])
+  }, [showToast, updateS3SyncSettings])
+
+  const pullRemoteFromS3 = useCallback(async () => {
+    if (isS3SyncingRef.current || !hasS3SyncSupport()) {
+      return
+    }
+
+    const settings = await loadS3SyncSettings()
+    setS3SyncSettings(settings)
+
+    if (!isCompleteS3Config(settings.config)) {
+      await updateS3SyncSettings({
+        ...settings,
+        lastError: '请先完成 S3 配置',
+      })
+      return
+    }
+
+    isS3SyncingRef.current = true
+    setS3Operation('pull')
+
+    try {
+      const remoteBackup = await fetchRemoteWorkspaceBackup(settings.config)
+      if (!remoteBackup) {
+        throw new Error('远端同步快照不存在')
+      }
+
+      suppressS3DirtyUntilRef.current = Date.now() + 3000
+      await applyRemoteWorkspaceBackup(remoteBackup)
+      await reloadWorkspace()
+      await updateS3SyncSettings({
+        ...settings,
+        dirty: false,
+        lastAppliedRemoteVersion: remoteBackup.version,
+        conflictRemoteVersion: undefined,
+        lastSyncedAt: new Date().toISOString(),
+        lastError: undefined,
+      })
+      showToast('同步成功：远程已覆盖本地')
+    } catch (error) {
+      await updateS3SyncSettings({
+        ...settings,
+        lastError: error instanceof Error ? error.message : '远程覆盖本地失败',
+      })
+    } finally {
+      isS3SyncingRef.current = false
+      setS3Operation(null)
+    }
+  }, [reloadWorkspace, showToast, updateS3SyncSettings])
+
+  const performS3Backup = useCallback(async () => {
+    const currentWorkspace = workspaceRef.current
+    if (!currentWorkspace || isS3SyncingRef.current || !hasS3SyncSupport()) {
+      return
+    }
+
+    const settings = await loadS3SyncSettings()
+    setS3SyncSettings(settings)
+
+    if (!isCompleteS3Config(settings.config)) {
+      await updateS3SyncSettings({
+        ...settings,
+        lastError: '请先完成 S3 配置',
+      })
+      return
+    }
+
+    isS3SyncingRef.current = true
+    setS3Operation('backup')
+
+    try {
+      await uploadBackupOnly(settings.config, currentWorkspace)
+      await updateS3SyncSettings({
+        ...settings,
+        lastBackedUpAt: new Date().toISOString(),
+        lastError: undefined,
+      })
+      showToast('备份成功')
+    } catch (error) {
+      await updateS3SyncSettings({
+        ...settings,
+        lastError: error instanceof Error ? error.message : 'S3 备份失败',
+      })
+    } finally {
+      isS3SyncingRef.current = false
+      setS3Operation(null)
+    }
+  }, [showToast, updateS3SyncSettings])
 
   useEffect(() => {
     let isMounted = true
@@ -307,22 +379,18 @@ function App() {
   }, [workspace])
 
   useEffect(() => {
-    if (!isReady || !s3SyncSettings.enabled) {
+    if (!toastMessage) {
       return
     }
 
-    const initialTimer = window.setTimeout(() => {
-      void performS3Sync()
-    }, 0)
-    const timer = window.setInterval(() => {
-      void performS3Sync()
-    }, 60_000)
+    const timer = window.setTimeout(() => {
+      setToastMessage(null)
+    }, 2600)
 
     return () => {
-      window.clearTimeout(initialTimer)
-      window.clearInterval(timer)
+      window.clearTimeout(timer)
     }
-  }, [isReady, performS3Sync, s3SyncSettings.enabled])
+  }, [toastMessage])
 
   useEffect(() => {
     const unsubscribe = subscribeToWorkspaceChanges(() => {
@@ -935,8 +1003,8 @@ function App() {
     })
   }
 
-  const refreshOpenTabs = async () => {
-    const tabs = await getOpenTabs()
+  const handleOrganizeOpenTabs = async () => {
+    const tabs = await organizeOpenTabsByDomain()
     setBrowserTabs(tabs)
   }
 
@@ -1061,21 +1129,7 @@ function App() {
     }
   }
 
-  const handleSaveS3SyncSettings = async (config: S3SyncConfig, shouldEnable: boolean) => {
-    if (!shouldEnable) {
-      await updateS3SyncSettings({
-        ...s3SyncSettings,
-        enabled: false,
-        config,
-        lastError: undefined,
-      })
-      return
-    }
-
-    if (!workspace) {
-      return
-    }
-
+  const handleSaveS3SyncSettings = async (config: S3SyncConfig) => {
     try {
       const granted = await requestS3HostPermission(config)
       if (!granted) {
@@ -1083,42 +1137,11 @@ function App() {
       }
 
       await testS3Config(config)
-      const remoteBackup = await fetchRemoteWorkspaceBackup(config)
-
-      if (remoteBackup) {
-        const shouldUseRemote = window.confirm(
-          '远端已存在同步快照。选择“确定”使用远端快照替换本机内容；选择“取消”上传本机内容覆盖远端。',
-        )
-
-        if (shouldUseRemote) {
-          suppressS3DirtyUntilRef.current = Date.now() + 3000
-          await applyRemoteWorkspaceBackup(remoteBackup)
-          await reloadWorkspace()
-          await updateS3SyncSettings({
-            enabled: true,
-            config,
-            dirty: false,
-            lastAppliedRemoteVersion: remoteBackup.version,
-            lastUploadedVersion: undefined,
-            conflictRemoteVersion: undefined,
-            lastSyncedAt: new Date().toISOString(),
-            lastError: undefined,
-          })
-          return
-        }
-
-        await uploadBackupOnly(config, workspace)
-      }
-
-      const backup = await uploadWorkspaceSnapshot(config, workspace)
       await updateS3SyncSettings({
-        enabled: true,
+        ...s3SyncSettings,
+        enabled: false,
         config,
-        dirty: false,
-        lastAppliedRemoteVersion: undefined,
-        lastUploadedVersion: backup.version,
         conflictRemoteVersion: undefined,
-        lastSyncedAt: new Date().toISOString(),
         lastError: undefined,
       })
     } catch (error) {
@@ -1130,55 +1153,6 @@ function App() {
         lastError: message,
       })
       throw new Error(message, { cause: error })
-    }
-  }
-
-  const handleUseRemoteS3Snapshot = async () => {
-    try {
-      const remoteBackup = await fetchRemoteWorkspaceBackup(s3SyncSettings.config)
-      if (!remoteBackup) {
-        throw new Error('远端同步快照不存在')
-      }
-
-      suppressS3DirtyUntilRef.current = Date.now() + 3000
-      await applyRemoteWorkspaceBackup(remoteBackup)
-      await reloadWorkspace()
-      await updateS3SyncSettings({
-        ...s3SyncSettings,
-        dirty: false,
-        lastAppliedRemoteVersion: remoteBackup.version,
-        conflictRemoteVersion: undefined,
-        lastSyncedAt: new Date().toISOString(),
-        lastError: undefined,
-      })
-    } catch (error) {
-      await updateS3SyncSettings({
-        ...s3SyncSettings,
-        lastError: error instanceof Error ? error.message : '使用远端快照失败',
-      })
-    }
-  }
-
-  const handleUploadLocalS3Snapshot = async () => {
-    if (!workspace) {
-      return
-    }
-
-    try {
-      const backup = await uploadWorkspaceSnapshot(s3SyncSettings.config, workspace)
-      await updateS3SyncSettings({
-        ...s3SyncSettings,
-        dirty: false,
-        lastUploadedVersion: backup.version,
-        conflictRemoteVersion: undefined,
-        lastSyncedAt: new Date().toISOString(),
-        lastError: undefined,
-      })
-    } catch (error) {
-      await updateS3SyncSettings({
-        ...s3SyncSettings,
-        lastError: error instanceof Error ? error.message : '上传本机快照失败',
-      })
     }
   }
 
@@ -1227,6 +1201,12 @@ function App() {
         跳到内容
       </a>
 
+      {toastMessage ? (
+        <div className="fixed right-4 top-4 z-[90] rounded-md bg-[var(--text-strong)] px-3 py-2 text-[13px] font-medium text-white shadow-[var(--card-shadow-strong)]">
+          {toastMessage}
+        </div>
+      ) : null}
+
       <div className="h-screen overflow-hidden bg-[var(--canvas)] text-[var(--text)]">
         <div className="grid h-screen min-w-[960px] grid-cols-[2fr_9fr_3fr] overflow-hidden">
           <aside className="flex h-screen min-h-0 flex-col overflow-hidden border-r border-black/6 bg-[var(--sidebar)]">
@@ -1235,6 +1215,15 @@ function App() {
                 空间
               </h1>
               <div className="flex items-center gap-1">
+                {s3SyncSettings.dirty ? (
+                  <div
+                    title="有本机改动未同步"
+                    aria-label="有本机改动未同步"
+                    className="inline-flex size-7 items-center justify-center rounded-md text-amber-700"
+                  >
+                    <CircleAlert className="size-3.5 text-amber-700" />
+                  </div>
+                ) : null}
                 <PlainIconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
                   <Plus className="size-3.5" />
                 </PlainIconButton>
@@ -1242,7 +1231,12 @@ function App() {
                   onExport={handleExportWorkspaceBackup}
                   onImport={() => backupFileInputRef.current?.click()}
                   onOpenS3Sync={() => setWorkspaceDialog({ type: 's3-sync' })}
+                  onPullRemoteFromS3={() => void pullRemoteFromS3()}
+                  onPushLocalToS3={() => void pushLocalToS3()}
+                  onRunS3Backup={() => void performS3Backup()}
+                  s3Operation={s3Operation}
                   s3Status={describeS3SyncStatus(s3SyncSettings)}
+                  isS3Configured={isCompleteS3Config(s3SyncSettings.config)}
                 />
               </div>
               <input
@@ -1377,8 +1371,12 @@ function App() {
                 >
                   <SaveAll className="size-4" />
                 </PlainIconButton>
-                <PlainIconButton ariaLabel="刷新当前标签" onClick={() => void refreshOpenTabs()}>
-                  <RefreshCw className="size-4" />
+                <PlainIconButton
+                  ariaLabel="整理当前标签"
+                  disabled={browserTabs.length === 0}
+                  onClick={() => void handleOrganizeOpenTabs()}
+                >
+                  <ListFilter className="size-4" />
                 </PlainIconButton>
               </div>
             </div>
@@ -1427,12 +1425,10 @@ function App() {
           onDeleteGroup={handleDeleteGroup}
           onDeleteSpace={handleDeleteSpace}
           onSaveS3SyncSettings={handleSaveS3SyncSettings}
-          onUploadLocalS3Snapshot={() => void handleUploadLocalS3Snapshot()}
-          onUseRemoteS3Snapshot={() => void handleUseRemoteS3Snapshot()}
           onRenameSpace={handleRenameSpace}
           onUpdateBookmark={handleUpdateBookmark}
           s3SyncSettings={s3SyncSettings}
-          isS3Syncing={isS3Syncing}
+          isS3Busy={s3Operation !== null}
         />
       ) : null}
     </DndContext>
@@ -1614,14 +1610,24 @@ function MenuAction({
 }
 
 function WorkspaceSettingsMenu({
+  isS3Configured,
   onExport,
   onImport,
   onOpenS3Sync,
+  onPullRemoteFromS3,
+  onPushLocalToS3,
+  onRunS3Backup,
+  s3Operation,
   s3Status,
 }: {
+  isS3Configured: boolean
   onExport: () => void
   onImport: () => void
   onOpenS3Sync: () => void
+  onPullRemoteFromS3: () => void
+  onPushLocalToS3: () => void
+  onRunS3Backup: () => void
+  s3Operation: 'backup' | 'pull' | 'push' | null
   s3Status: string
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -1710,14 +1716,41 @@ function WorkspaceSettingsMenu({
           />
           <MenuAction
             icon={<Cloud className="size-3.5" />}
-            label="S3 同步..."
+            label="S3配置"
             onClick={() => {
               setMenuPosition(null)
               onOpenS3Sync()
             }}
           />
+          <MenuAction
+            disabled={!isS3Configured || s3Operation !== null}
+            icon={<CloudUpload className={clsx('size-3.5', s3Operation === 'push' ? 'animate-pulse motion-reduce:animate-none' : '')} />}
+            label="本地覆盖远程"
+            onClick={() => {
+              setMenuPosition(null)
+              onPushLocalToS3()
+            }}
+          />
+          <MenuAction
+            disabled={!isS3Configured || s3Operation !== null}
+            icon={<CloudDownload className={clsx('size-3.5', s3Operation === 'pull' ? 'animate-pulse motion-reduce:animate-none' : '')} />}
+            label="远程覆盖本地"
+            onClick={() => {
+              setMenuPosition(null)
+              onPullRemoteFromS3()
+            }}
+          />
+          <MenuAction
+            disabled={!isS3Configured || s3Operation !== null}
+            icon={<SaveAll className="size-3.5" />}
+            label="备份"
+            onClick={() => {
+              setMenuPosition(null)
+              onRunS3Backup()
+            }}
+          />
           <div className="px-2 pb-1 pt-0.5 text-[11px] leading-4 text-[var(--muted)]">
-            {s3Status}
+            {s3Operation === 'push' ? '上传中' : s3Operation === 'pull' ? '下载中' : s3Operation === 'backup' ? '备份中' : s3Status}
           </div>
         </div>
       ) : null}
@@ -2371,13 +2404,11 @@ type WorkspaceDialogModalProps = {
   onDeleteBookmark: (groupId: string, bookmarkId: string) => void
   onDeleteGroup: (groupId: string) => void
   onDeleteSpace: (spaceId: string) => void
-  onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
-  onUploadLocalS3Snapshot: () => void
-  onUseRemoteS3Snapshot: () => void
+  onSaveS3SyncSettings: (config: S3SyncConfig) => Promise<void>
   onRenameSpace: (spaceId: string, name: string) => void
   onUpdateBookmark: (groupId: string, bookmarkId: string, draft: BookmarkDraft) => void
   s3SyncSettings: S3SyncSettings
-  isS3Syncing: boolean
+  isS3Busy: boolean
 }
 
 function WorkspaceDialogModal({
@@ -2392,12 +2423,10 @@ function WorkspaceDialogModal({
   onDeleteGroup,
   onDeleteSpace,
   onSaveS3SyncSettings,
-  onUploadLocalS3Snapshot,
-  onUseRemoteS3Snapshot,
   onRenameSpace,
   onUpdateBookmark,
   s3SyncSettings,
-  isS3Syncing,
+  isS3Busy,
 }: WorkspaceDialogModalProps) {
   const renameSpace = dialog.type === 'rename-space' ? findSpace(workspace, dialog.spaceId) : null
   const deleteSpace = dialog.type === 'delete-space' ? findSpace(workspace, dialog.spaceId) : null
@@ -2417,12 +2446,10 @@ function WorkspaceDialogModal({
     title = 'S3 同步'
     body = (
       <S3SyncSettingsPanel
-        isSyncing={isS3Syncing}
+        isBusy={isS3Busy}
         settings={s3SyncSettings}
         onCancel={onClose}
         onSave={onSaveS3SyncSettings}
-        onUploadLocal={onUploadLocalS3Snapshot}
-        onUseRemote={onUseRemoteS3Snapshot}
       />
     )
   }
@@ -2570,22 +2597,17 @@ function WorkspaceDialogModal({
 }
 
 function S3SyncSettingsPanel({
-  isSyncing,
+  isBusy,
   settings,
   onCancel,
   onSave,
-  onUploadLocal,
-  onUseRemote,
 }: {
-  isSyncing: boolean
+  isBusy: boolean
   settings: S3SyncSettings
   onCancel: () => void
-  onSave: (config: S3SyncConfig, enabled: boolean) => Promise<void>
-  onUploadLocal: () => void
-  onUseRemote: () => void
+  onSave: (config: S3SyncConfig) => Promise<void>
 }) {
   const [config, setConfig] = useState(settings.config)
-  const [enabled, setEnabled] = useState(settings.enabled)
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -2599,7 +2621,7 @@ function S3SyncSettingsPanel({
         event.preventDefault()
         setIsSubmitting(true)
         setError(null)
-        onSave(config, enabled)
+        onSave(config)
           .then(onCancel)
           .catch((submitError: unknown) => {
             setError(submitError instanceof Error ? submitError.message : '保存失败')
@@ -2608,16 +2630,6 @@ function S3SyncSettingsPanel({
       }}
     >
       <div className="space-y-2">
-        <label className="flex items-center justify-between gap-3 rounded-md bg-[var(--panel)] px-2.5 py-2">
-          <span className="text-[13px] font-medium text-[var(--text-strong)]">启用 S3 同步</span>
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(event) => setEnabled(event.currentTarget.checked)}
-            className="size-4 accent-[var(--accent)]"
-          />
-        </label>
-
         <div className="grid grid-cols-2 gap-2">
           <S3TextField
             label="Endpoint"
@@ -2666,28 +2678,6 @@ function S3SyncSettingsPanel({
         {error ? <div className="text-red-700">{error}</div> : null}
       </div>
 
-      {settings.conflictRemoteVersion ? (
-        <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2">
-          <div className="text-[13px] font-medium text-amber-950">远端和本机都有新改动</div>
-          <div className="mt-2 flex items-center justify-end gap-1.5">
-            <button
-              type="button"
-              onClick={onUseRemote}
-              className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-amber-950 transition-[background-color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:bg-white/70"
-            >
-              使用远端
-            </button>
-            <button
-              type="button"
-              onClick={onUploadLocal}
-              className="inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white transition-[transform,filter] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:brightness-[1.03]"
-            >
-              上传本机
-            </button>
-          </div>
-        </div>
-      ) : null}
-
       <div className="mt-3 flex items-center justify-end gap-1.5">
         <button
           type="button"
@@ -2698,7 +2688,7 @@ function S3SyncSettingsPanel({
         </button>
         <button
           type="submit"
-          disabled={isSubmitting || isSyncing}
+          disabled={isSubmitting || isBusy}
           className="inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white transition-[transform,filter,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-55 [@media(hover:hover)]:hover:brightness-[1.03]"
         >
           {isSubmitting ? '保存中' : '测试并保存'}

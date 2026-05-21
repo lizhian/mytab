@@ -42,6 +42,7 @@ _Avoid_: S3 source of truth, remote database
 - A browser bookmark folder placed directly inside the **Sync root** becomes a **Space**.
 - The **Sync root** is the source of truth for synced **Spaces**, **Groups**, and **Saved tabs**.
 - A **Remote workspace snapshot** mirrors a **Workspace backup** without replacing the **Sync root** as the source of truth.
+- A **Remote workspace snapshot** is refreshed only when the user runs a manual sync or backup action.
 - A **Space** contains zero or more **Groups**.
 - A **Group** contains zero or more **Saved tabs**.
 - A **Space**, **Group**, or **Saved tab** synced from browser bookmarks keeps the identity of its source bookmark node.
@@ -55,6 +56,9 @@ _Avoid_: S3 source of truth, remote database
 - A **Saved tab** can be reordered within a **Group** or moved to another **Group** in the same **Space**.
 - A **Saved tab** can be edited by changing its title or URL.
 - Deleting a **Saved tab** removes only the stored shortcut and does not close any **Browser tab**.
+- Organizing **Browser tabs** reorders the collectable **Browser tabs** in the current browser window by domain and does not create, remove, or change any **Saved tabs**.
+- **Browser tabs** are organized first by base domain, then by second- and third-level domains; deeper domains are grouped by their nearest third-level domain.
+- Mytab's own new-tab page is not a collectable **Browser tab** and keeps its browser position when **Browser tabs** are organized.
 - A **Space** can be reordered within the workspace.
 - The **Content stage** shows exactly one active **Space** at a time.
 - Importing a **Workspace backup** replaces all current **Spaces** with the backup contents.
@@ -71,3 +75,4 @@ _Avoid_: S3 source of truth, remote database
 ## Flagged ambiguities
 
 - "tab" can mean either **Browser tab** or **Saved tab**. Use **Browser tab** for live browser state and **Saved tab** for collected shortcuts.
+- "organize tabs" means reordering **Browser tabs** in the browser window; it does not mean sorting **Saved tabs** inside a **Group**.

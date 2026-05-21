@@ -24,6 +24,7 @@ export type S3SyncSettings = {
   lastUploadedVersion?: number
   conflictRemoteVersion?: number
   lastSyncedAt?: string
+  lastBackedUpAt?: string
   lastError?: string
 }
 
@@ -64,10 +65,6 @@ export async function saveS3SyncSettings(settings: S3SyncSettings) {
 
 export async function markS3SyncDirty() {
   const settings = await loadS3SyncSettings()
-  if (!settings.enabled) {
-    return
-  }
-
   await saveS3SyncSettings({
     ...settings,
     dirty: true,
@@ -119,7 +116,7 @@ export async function uploadWorkspaceSnapshot(config: S3SyncConfig, workspace: W
   const body = `${JSON.stringify(backup, null, 2)}\n`
 
   await putObject(config, buildObjectKey(config.prefix, SYNC_OBJECT_KEY), body, 'application/json')
-  await putObject(config, buildBackupObjectKey(config.prefix, new Date(backup.version)), body, 'application/json')
+  await putObject(config, buildBackupObjectKey(config.prefix, backup), body, 'application/json')
   await cleanupExpiredBackups(config, new Date(backup.version))
 
   return backup
@@ -130,7 +127,7 @@ export async function uploadBackupOnly(config: S3SyncConfig, workspace: Workspac
   const backup = exportWorkspaceBackup(workspace)
   const body = `${JSON.stringify(backup, null, 2)}\n`
 
-  await putObject(config, buildBackupObjectKey(config.prefix, new Date(backup.version)), body, 'application/json')
+  await putObject(config, buildBackupObjectKey(config.prefix, backup), body, 'application/json')
   await cleanupExpiredBackups(config, new Date(backup.version))
 
   return backup
@@ -146,12 +143,8 @@ export function isCompleteS3Config(config: S3SyncConfig) {
 }
 
 export function describeS3SyncStatus(settings: S3SyncSettings) {
-  if (!settings.enabled) {
-    return '未启用'
-  }
-
-  if (settings.conflictRemoteVersion) {
-    return '发现冲突'
+  if (!isCompleteS3Config(settings.config)) {
+    return 'S3 未配置'
   }
 
   if (settings.lastError) {
@@ -162,7 +155,11 @@ export function describeS3SyncStatus(settings: S3SyncSettings) {
     return `最近同步 ${formatStatusTime(new Date(settings.lastSyncedAt))}`
   }
 
-  return '已启用'
+  if (settings.lastBackedUpAt) {
+    return `最近备份 ${formatStatusTime(new Date(settings.lastBackedUpAt))}`
+  }
+
+  return 'S3 已配置'
 }
 
 async function cleanupExpiredBackups(config: S3SyncConfig, now: Date) {
@@ -325,14 +322,15 @@ function buildObjectKey(prefix: string, key: string) {
   return normalizedPrefix ? `${normalizedPrefix}/${key}` : key
 }
 
-function buildBackupObjectKey(prefix: string, date: Date) {
+function buildBackupObjectKey(prefix: string, backup: WorkspaceBackup) {
+  const date = new Date(backup.version)
   const day = formatDatePart(date)
   const hour = pad(date.getHours())
-  return buildObjectKey(prefix, `backup/${day}/${hour}/mytab-backup-${day}-${formatTimePart(date)}.json`)
+  return buildObjectKey(prefix, `backup/${day}/${hour}/mytab-backup-${day}-${formatTimePart(date)}-${formatBackupStats(backup)}.json`)
 }
 
 function parseBackupObjectTimestamp(objectKey: string) {
-  const match = /^backup\/(\d{8})\/(\d{2})\/mytab-backup-\d{8}-(\d{6})\.json$/.exec(objectKey)
+  const match = /^backup\/(\d{8})\/(\d{2})\/mytab-backup-\d{8}-(\d{6})(?:-\d+s\d+g\d+t)?\.json$/.exec(objectKey)
   if (!match) {
     return null
   }
@@ -345,6 +343,17 @@ function parseBackupObjectTimestamp(objectKey: string) {
   const second = Number(time.slice(4, 6))
 
   return new Date(year, month, date, Number(hour), minute, second).getTime()
+}
+
+function formatBackupStats(backup: WorkspaceBackup) {
+  const spaceCount = backup.space_list.length
+  const groupCount = Object.values(backup.spaces).reduce((total, space) => total + space.groups.length, 0)
+  const tabCount = Object.values(backup.spaces).reduce(
+    (total, space) => total + space.groups.reduce((groupTotal, group) => groupTotal + group.tabs.length, 0),
+    0,
+  )
+
+  return `${spaceCount}s${groupCount}g${tabCount}t`
 }
 
 function stripPrefix(prefix: string, objectKey: string) {
@@ -376,6 +385,7 @@ function parseS3SyncSettings(input: unknown): S3SyncSettings {
     conflictRemoteVersion:
       typeof input.conflictRemoteVersion === 'number' ? input.conflictRemoteVersion : undefined,
     lastSyncedAt: typeof input.lastSyncedAt === 'string' ? input.lastSyncedAt : undefined,
+    lastBackedUpAt: typeof input.lastBackedUpAt === 'string' ? input.lastBackedUpAt : undefined,
     lastError: typeof input.lastError === 'string' ? input.lastError : undefined,
   })
 }
@@ -389,6 +399,7 @@ function normalizeS3SyncSettings(settings: S3SyncSettings): S3SyncSettings {
     lastUploadedVersion: settings.lastUploadedVersion,
     conflictRemoteVersion: settings.conflictRemoteVersion,
     lastSyncedAt: settings.lastSyncedAt,
+    lastBackedUpAt: settings.lastBackedUpAt,
     lastError: settings.lastError,
   }
 }
