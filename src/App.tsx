@@ -3,9 +3,11 @@ import {
   DragOverlay,
   PointerSensor,
   closestCenter,
+  defaultDropAnimationSideEffects,
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
+  type DropAnimation,
   useDraggable,
   useDroppable,
   useSensor,
@@ -14,25 +16,52 @@ import {
 import clsx from 'clsx'
 import {
   ChevronDown,
+  Download,
+  ExternalLink,
   FolderPlus,
   Globe,
+  GripVertical,
+  ListTree,
   MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
   SaveAll,
+  Settings,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getOpenTabs,
+  openUrlsInBackground,
   removeBrowserTab,
   subscribeToTabChanges,
   type BrowserTab,
 } from './lib/chrome-tabs'
-import { createBookmarkFromDraft, createBookmarkFromTab, loadState, saveState } from './lib/persistence'
+import {
+  addBookmarkToGroup,
+  addGroupToBookmarks,
+  addSpaceToBookmarks,
+  createBookmarkFromDraft,
+  createBookmarkFromTab,
+  exportWorkspaceBackup,
+  hasBookmarkSync,
+  importWorkspaceBackup,
+  loadState,
+  moveBookmarkNode,
+  moveSpaceNode,
+  removeBookmarkNode,
+  removeBookmarkTreeNode,
+  renameBookmarkNode,
+  replaceSyncRootWithWorkspace,
+  saveState,
+  subscribeToWorkspaceChanges,
+  updateBookmarkNodeFromDraft,
+  updateBookmarkFromDraft,
+} from './lib/persistence'
 import type {
   Bookmark,
   BookmarkDraft,
@@ -47,6 +76,11 @@ type ActiveDragItem =
   | {
       type: 'space'
       space: Space
+      index: number
+    }
+  | {
+      type: 'group'
+      group: Group
       index: number
     }
   | {
@@ -65,7 +99,31 @@ type WorkspaceDialog =
   | { type: 'rename-space'; spaceId: string }
   | { type: 'create-group' }
   | { type: 'create-bookmark'; groupId: string }
+  | { type: 'edit-bookmark'; groupId: string; bookmarkId: string }
+  | { type: 'delete-bookmark'; groupId: string; bookmarkId: string }
   | { type: 'delete-space'; spaceId: string }
+  | { type: 'delete-group'; groupId: string }
+
+type GroupDropTarget = {
+  index: number
+}
+
+const dragDropAnimation: DropAnimation = {
+  duration: 260,
+  easing: 'cubic-bezier(0.2, 0.9, 0.2, 1)',
+  keyframes: ({ transform }) => [
+    { transform: toDragTransform(transform.initial) },
+    { transform: toDragTransform({ ...transform.final, x: transform.final.x * 1.025, y: transform.final.y * 1.025, scaleX: 0.985, scaleY: 0.985 }) },
+    { transform: toDragTransform(transform.final) },
+  ],
+  sideEffects: defaultDropAnimationSideEffects({
+    styles: {
+      active: {
+        opacity: '0',
+      },
+    },
+  }),
+}
 
 function App() {
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null)
@@ -74,8 +132,10 @@ function App() {
   const [dragTarget, setDragTarget] = useState<DropTarget | null>(null)
   const [spaceMenuOpenId, setSpaceMenuOpenId] = useState<string | null>(null)
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialog | null>(null)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [isReady, setIsReady] = useState(false)
   const hasLoadedRef = useRef(false)
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -83,18 +143,37 @@ function App() {
     }),
   )
 
+  const reloadWorkspace = useCallback(async () => {
+    try {
+      const nextWorkspace = await loadState()
+      setWorkspace(nextWorkspace)
+      setWorkspaceError(null)
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : '工作台同步失败')
+    }
+  }, [])
+
   useEffect(() => {
     let isMounted = true
 
     const bootstrap = async () => {
-      const [savedState, liveTabs] = await Promise.all([loadState(), getOpenTabs()])
+      try {
+        const [savedState, liveTabs] = await Promise.all([loadState(), getOpenTabs()])
 
-      if (!isMounted) {
-        return
+        if (!isMounted) {
+          return
+        }
+
+        setWorkspace(savedState)
+        setBrowserTabs(liveTabs)
+        setWorkspaceError(null)
+      } catch (error) {
+        if (!isMounted) {
+          return
+        }
+
+        setWorkspaceError(error instanceof Error ? error.message : '工作台载入失败')
       }
-
-      setWorkspace(savedState)
-      setBrowserTabs(liveTabs)
       hasLoadedRef.current = true
       setIsReady(true)
     }
@@ -113,6 +192,14 @@ function App() {
 
     void saveState(workspace)
   }, [workspace])
+
+  useEffect(() => {
+    const unsubscribe = subscribeToWorkspaceChanges(() => {
+      void reloadWorkspace()
+    })
+
+    return unsubscribe
+  }, [reloadWorkspace])
 
   useEffect(() => {
     const refreshTabs = async () => {
@@ -194,16 +281,26 @@ function App() {
       return
     }
 
-    if (data?.type === 'space') {
+	  if (data?.type === 'space') {
+	    setActiveDragItem({
+	      type: 'space',
+	      space: data.space as Space,
+	      index: Number(data.index),
+	    })
+	    return
+	  }
+
+    if (data?.type === 'group') {
       setActiveDragItem({
-        type: 'space',
-        space: data.space as Space,
+        type: 'group',
+        group: data.group as Group,
         index: Number(data.index),
       })
+      setDragTarget(null)
       return
     }
 
-    if (data?.type === 'saved-tab') {
+	  if (data?.type === 'saved-tab') {
       setActiveDragItem({
         type: 'saved-tab',
         bookmark: data.bookmark as Bookmark,
@@ -222,7 +319,7 @@ function App() {
       return
     }
 
-    if (activeDragItem.type === 'space' || !activeSpace) {
+    if (activeDragItem.type === 'space' || activeDragItem.type === 'group' || !activeSpace) {
       setDragTarget(null)
       return
     }
@@ -241,13 +338,23 @@ function App() {
       const target = resolveSpaceDropTarget(workspace, event.over?.data.current)
 
       if (target) {
-        setWorkspace((current) => {
-          if (!current) {
-            return current
-          }
+        if (hasBookmarkSync()) {
+          const nextIndex =
+            activeDragItem.index < target.index ? Math.max(0, target.index - 1) : target.index
 
-          return moveSpace(current, activeDragItem, target)
-        })
+          if (nextIndex !== activeDragItem.index) {
+            await moveSpaceNode(activeDragItem.space.id, nextIndex)
+            await reloadWorkspace()
+          }
+        } else {
+          setWorkspace((current) => {
+            if (!current) {
+              return current
+            }
+
+            return moveSpace(current, activeDragItem, target)
+          })
+        }
       }
 
       setActiveDragItem(null)
@@ -261,28 +368,71 @@ function App() {
       return
     }
 
+    if (activeDragItem.type === 'group') {
+      const target = resolveGroupDropTarget(activeSpace, event.over?.data.current)
+
+      if (target) {
+        if (hasBookmarkSync()) {
+          const nextIndex =
+            activeDragItem.index < target.index ? Math.max(0, target.index - 1) : target.index
+
+          if (nextIndex !== activeDragItem.index) {
+            await moveBookmarkNode(activeDragItem.group.id, activeSpace.id, nextIndex)
+            await reloadWorkspace()
+          }
+        } else {
+          setWorkspace((current) => {
+            if (!current) {
+              return current
+            }
+
+            return moveGroupWithinSpace(current, activeSpace.id, activeDragItem, target)
+          })
+        }
+      }
+
+      setActiveDragItem(null)
+      setDragTarget(null)
+      return
+    }
+
     const target = resolveDropTarget(activeSpace, event.over?.data.current)
 
     if (target) {
       if (activeDragItem.type === 'browser-tab') {
         const bookmark = createBookmarkFromTab(activeDragItem.tab)
-        const nextState = insertBookmark(workspace, activeSpace.id, target.groupId, target.index, bookmark)
-        setWorkspace(nextState)
 
         try {
+          if (hasBookmarkSync()) {
+            await addBookmarkToGroup(target.groupId, bookmark, target.index)
+            await reloadWorkspace()
+          } else {
+            const nextState = insertBookmark(workspace, activeSpace.id, target.groupId, target.index, bookmark)
+            setWorkspace(nextState)
+          }
+
           await removeBrowserTab(activeDragItem.tab.id)
         } finally {
           const tabs = await getOpenTabs()
           setBrowserTabs(tabs)
         }
       } else {
-        setWorkspace((current) => {
-          if (!current) {
-            return current
-          }
+        if (hasBookmarkSync()) {
+          const insertionIndex = Math.max(0, getAdjustedDropIndex(activeDragItem, target))
 
-          return moveSavedTab(current, activeSpace.id, activeDragItem, target)
-        })
+          if (activeDragItem.groupId !== target.groupId || insertionIndex !== activeDragItem.index) {
+            await moveBookmarkNode(activeDragItem.bookmark.id, target.groupId, insertionIndex)
+            await reloadWorkspace()
+          }
+        } else {
+          setWorkspace((current) => {
+            if (!current) {
+              return current
+            }
+
+            return moveSavedTab(current, activeSpace.id, activeDragItem, target)
+          })
+        }
       }
     }
 
@@ -295,14 +445,22 @@ function App() {
     setDragTarget(null)
   }
 
-  const handleAddSpace = (name: string) => {
+  const handleAddSpace = async (name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) {
+      return
+    }
+
+    if (hasBookmarkSync()) {
+      const spaceNode = await addSpaceToBookmarks(trimmed)
+      await reloadWorkspace()
+      setWorkspace((current) => (current ? { ...current, activeSpaceId: spaceNode.id } : current))
+      setWorkspaceDialog(null)
+      return
+    }
+
     setWorkspace((current) => {
       if (!current) {
-        return current
-      }
-
-      const trimmed = name.trim()
-      if (!trimmed) {
         return current
       }
 
@@ -322,18 +480,25 @@ function App() {
     setWorkspaceDialog(null)
   }
 
-  const handleAddGroup = (name: string) => {
+  const handleAddGroup = async (name: string) => {
     if (!activeSpace) {
+      return
+    }
+
+    const trimmed = name.trim()
+    if (!trimmed) {
+      return
+    }
+
+    if (hasBookmarkSync()) {
+      await addGroupToBookmarks(activeSpace.id, trimmed)
+      await reloadWorkspace()
+      setWorkspaceDialog(null)
       return
     }
 
     setWorkspace((current) => {
       if (!current) {
-        return current
-      }
-
-      const trimmed = name.trim()
-      if (!trimmed) {
         return current
       }
 
@@ -361,13 +526,21 @@ function App() {
     setWorkspaceDialog(null)
   }
 
-  const handleAddBookmark = (groupId: string, draft: BookmarkDraft) => {
+  const handleAddBookmark = async (groupId: string, draft: BookmarkDraft) => {
     if (!activeSpace) {
       return
     }
 
     try {
       const bookmark = createBookmarkFromDraft(draft)
+
+      if (hasBookmarkSync()) {
+        await addBookmarkToGroup(groupId, bookmark)
+        await reloadWorkspace()
+        setWorkspaceDialog(null)
+        return
+      }
+
       setWorkspace((current) => {
         if (!current) {
           return current
@@ -392,6 +565,24 @@ function App() {
       name: formatTimestampGroupName(new Date()),
       collapsed: false,
       items: tabsToCollect.map(createBookmarkFromTab),
+    }
+
+    if (hasBookmarkSync()) {
+      const groupNode = await addGroupToBookmarks(activeSpace.id, group.name)
+
+      for (const item of group.items) {
+        await addBookmarkToGroup(groupNode.id, item)
+      }
+
+      try {
+        await Promise.allSettled(tabsToCollect.map((tab) => removeBrowserTab(tab.id)))
+      } finally {
+        await reloadWorkspace()
+        const tabs = await getOpenTabs()
+        setBrowserTabs(tabs)
+      }
+
+      return
     }
 
     setWorkspace((current) => {
@@ -420,7 +611,65 @@ function App() {
     }
   }
 
-  const handleRemoveBookmark = (groupId: string, bookmarkId: string) => {
+  const handleUpdateBookmark = async (groupId: string, bookmarkId: string, draft: BookmarkDraft) => {
+    if (!activeSpace) {
+      return
+    }
+
+    const bookmark = findBookmark(activeSpace, groupId, bookmarkId)?.bookmark
+    if (!bookmark) {
+      return
+    }
+
+    try {
+      if (hasBookmarkSync()) {
+        await updateBookmarkNodeFromDraft(bookmarkId, draft)
+        await reloadWorkspace()
+        setWorkspaceDialog(null)
+        return
+      }
+
+      const nextBookmark = updateBookmarkFromDraft(bookmark, draft)
+
+      setWorkspace((current) => {
+        if (!current) {
+          return current
+        }
+
+        return {
+          ...current,
+          spaces: current.spaces.map((space) =>
+            space.id === current.activeSpaceId
+              ? {
+                  ...space,
+                  groups: space.groups.map((group) =>
+                    group.id === groupId
+                      ? {
+                          ...group,
+                          items: group.items.map((item) => (item.id === bookmarkId ? nextBookmark : item)),
+                        }
+                      : group,
+                  ),
+                }
+              : space,
+          ),
+        }
+      })
+
+      setWorkspaceDialog(null)
+    } catch {
+      return
+    }
+  }
+
+  const handleRemoveBookmark = async (groupId: string, bookmarkId: string) => {
+    if (hasBookmarkSync()) {
+      await removeBookmarkNode(bookmarkId)
+      await reloadWorkspace()
+      setWorkspaceDialog(null)
+      return
+    }
+
     setWorkspace((current) => {
       if (!current) {
         return current
@@ -445,6 +694,91 @@ function App() {
         ),
       }
     })
+
+    setWorkspaceDialog(null)
+  }
+
+  const handleRenameGroup = async (groupId: string, name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) {
+      return
+    }
+
+    if (hasBookmarkSync()) {
+      await renameBookmarkNode(groupId, trimmed)
+      await reloadWorkspace()
+      return
+    }
+
+    setWorkspace((current) => {
+      if (!current) {
+        return current
+      }
+
+      return {
+        ...current,
+        spaces: current.spaces.map((space) =>
+          space.id === current.activeSpaceId
+            ? {
+                ...space,
+                groups: space.groups.map((group) =>
+                  group.id === groupId ? { ...group, name: trimmed } : group,
+                ),
+              }
+            : space,
+        ),
+      }
+    })
+  }
+
+  const handleDeleteGroup = async (groupId: string) => {
+    if (hasBookmarkSync()) {
+      await removeBookmarkTreeNode(groupId)
+      await reloadWorkspace()
+      setWorkspaceDialog(null)
+      return
+    }
+
+    setWorkspace((current) => {
+      if (!current) {
+        return current
+      }
+
+      return {
+        ...current,
+        spaces: current.spaces.map((space) =>
+          space.id === current.activeSpaceId
+            ? {
+                ...space,
+                groups: space.groups.filter((group) => group.id !== groupId),
+              }
+            : space,
+        ),
+      }
+    })
+
+    setWorkspaceDialog(null)
+  }
+
+  const handleMoveGroupToSpace = async (groupId: string, targetSpaceId: string) => {
+    if (hasBookmarkSync()) {
+      const targetSpace = workspace?.spaces.find((space) => space.id === targetSpaceId)
+      await moveBookmarkNode(groupId, targetSpaceId, targetSpace?.groups.length ?? 0)
+      await reloadWorkspace()
+      return
+    }
+
+    setWorkspace((current) => {
+      if (!current) {
+        return current
+      }
+
+      return moveGroupToSpace(current, current.activeSpaceId, groupId, targetSpaceId)
+    })
+  }
+
+  const handleOpenGroup = (group: Group) => {
+    void openUrlsInBackground(group.items.map((item) => item.url))
   }
 
   const toggleGroup = (groupId: string) => {
@@ -474,14 +808,22 @@ function App() {
     setBrowserTabs(tabs)
   }
 
-  const handleRenameSpace = (spaceId: string, name: string) => {
+  const handleRenameSpace = async (spaceId: string, name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) {
+      return
+    }
+
+    if (hasBookmarkSync()) {
+      await renameBookmarkNode(spaceId, trimmed)
+      await reloadWorkspace()
+      setWorkspaceDialog(null)
+      setSpaceMenuOpenId(null)
+      return
+    }
+
     setWorkspace((current) => {
       if (!current) {
-        return current
-      }
-
-      const trimmed = name.trim()
-      if (!trimmed) {
         return current
       }
 
@@ -502,7 +844,15 @@ function App() {
     setSpaceMenuOpenId(null)
   }
 
-  const handleDeleteSpace = (spaceId: string) => {
+  const handleDeleteSpace = async (spaceId: string) => {
+    if (hasBookmarkSync()) {
+      await removeBookmarkTreeNode(spaceId)
+      await reloadWorkspace()
+      setSpaceMenuOpenId(null)
+      setWorkspaceDialog(null)
+      return
+    }
+
     setWorkspace((current) => {
       if (!current || current.spaces.length <= 1) {
         return current
@@ -530,7 +880,74 @@ function App() {
     setWorkspaceDialog(null)
   }
 
+  const handleExportWorkspaceBackup = () => {
+    if (!workspace) {
+      return
+    }
+
+    const backup = exportWorkspaceBackup(workspace)
+    const blob = new Blob([`${JSON.stringify(backup, null, 2)}\n`], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+
+    anchor.href = url
+    anchor.download = `mytab-backup-${formatDateForFileName(new Date())}.json`
+    anchor.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleImportWorkspaceBackup = async (file: File | null) => {
+    if (!file) {
+      return
+    }
+
+    try {
+      const text = await file.text()
+      const nextWorkspace = importWorkspaceBackup(JSON.parse(text))
+      const shouldImport = window.confirm(
+        hasBookmarkSync() ?
+          `导入后会清空 mytab 同步目录中的全部收藏夹项目，并导入 ${nextWorkspace.spaces.length} 个空间。确认继续吗？`
+        : `导入后会替换当前全部空间。确认导入 ${nextWorkspace.spaces.length} 个空间吗？`,
+      )
+
+      if (!shouldImport) {
+        return
+      }
+
+      if (hasBookmarkSync()) {
+        await replaceSyncRootWithWorkspace(nextWorkspace)
+        await reloadWorkspace()
+      } else {
+        setWorkspace(nextWorkspace)
+      }
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : '导入失败')
+    } finally {
+      if (backupFileInputRef.current) {
+        backupFileInputRef.current.value = ''
+      }
+    }
+  }
+
   if (!isReady || !workspace || !activeSpace) {
+    if (isReady && workspaceError) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[var(--canvas)] px-6">
+          <div className="max-w-sm rounded-md bg-[var(--surface)] p-4 text-sm shadow-[var(--card-shadow)]">
+            <div className="font-medium text-[var(--text-strong)]">收藏夹同步不可用</div>
+            <p className="mt-2 leading-5 text-[var(--muted)]">{workspaceError}</p>
+            <button
+              type="button"
+              onClick={() => void reloadWorkspace()}
+              className="mt-3 inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white"
+            >
+              重试
+            </button>
+          </div>
+        </div>
+      )
+    }
+
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--canvas)] px-6">
         <div className="flex items-center gap-3 rounded-md bg-[var(--surface)] px-4 py-3 text-sm text-[var(--muted)] shadow-[var(--card-shadow)]">
@@ -564,12 +981,30 @@ function App() {
               <h1 className="text-[15px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
                 空间
               </h1>
-              <PlainIconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
-                <Plus className="size-3.5" />
-              </PlainIconButton>
+              <div className="flex items-center gap-1">
+                <WorkspaceSettingsMenu
+                  onExport={handleExportWorkspaceBackup}
+                  onImport={() => backupFileInputRef.current?.click()}
+                />
+                <PlainIconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
+                  <Plus className="size-3.5" />
+                </PlainIconButton>
+              </div>
+              <input
+                ref={backupFileInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(event) => void handleImportWorkspaceBackup(event.currentTarget.files?.[0] ?? null)}
+              />
             </div>
 
             <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+              {(workspace.unsupportedItemCount ?? 0) > 0 ? (
+                <div className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-900">
+                  同步目录下有 {workspace.unsupportedItemCount} 个未同步项目，请移动到分组内。
+                </div>
+              ) : null}
               <div className="space-y-1">
                 {workspace.spaces.map((space, index) => (
                   <SpaceCard
@@ -628,6 +1063,11 @@ function App() {
               </header>
 
               <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                {countUnsupportedItems(activeSpace) > 0 ? (
+                  <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] leading-5 text-amber-900">
+                    有 {countUnsupportedItems(activeSpace)} 个收藏夹项目未同步。请把书签放入分组，或移除分组下的子文件夹。
+                  </div>
+                ) : null}
                 {activeSpace.groups.length === 0 ? (
                   <div className="flex min-h-[260px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] px-5">
                     <div className="max-w-sm text-center">
@@ -638,15 +1078,26 @@ function App() {
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {activeSpace.groups.map((group) => (
+                    {activeSpace.groups.map((group, index) => (
                       <GroupSection
                         key={group.id}
+                        activeSpaceId={activeSpace.id}
                         group={group}
+                        index={index}
+                        spaces={workspace.spaces}
                         activeDragItem={activeDragItem}
                         dragTarget={dragTarget}
-                        onAddBookmark={() => setWorkspaceDialog({ type: 'create-bookmark', groupId: group.id })}
+                        onDelete={() => setWorkspaceDialog({ type: 'delete-group', groupId: group.id })}
+                        onMoveToSpace={(targetSpaceId) => handleMoveGroupToSpace(group.id, targetSpaceId)}
+                        onOpen={() => handleOpenGroup(group)}
+                        onRename={(name) => handleRenameGroup(group.id, name)}
                         onToggle={() => toggleGroup(group.id)}
-                        onRemoveBookmark={(bookmarkId) => handleRemoveBookmark(group.id, bookmarkId)}
+                        onDeleteBookmark={(bookmarkId) =>
+                          setWorkspaceDialog({ type: 'delete-bookmark', groupId: group.id, bookmarkId })
+                        }
+                        onEditBookmark={(bookmarkId) =>
+                          setWorkspaceDialog({ type: 'edit-bookmark', groupId: group.id, bookmarkId })
+                        }
                       />
                     ))}
                   </div>
@@ -694,12 +1145,14 @@ function App() {
         </div>
       </div>
 
-      <DragOverlay dropAnimation={null}>
+      <DragOverlay dropAnimation={dragDropAnimation}>
         {activeDragItem ? (
           activeDragItem.type === 'browser-tab' ? (
             <DragPreviewCard tab={activeDragItem.tab} />
           ) : activeDragItem.type === 'saved-tab' ? (
             <SavedTabDragPreviewCard bookmark={activeDragItem.bookmark} />
+          ) : activeDragItem.type === 'group' ? (
+            <GroupDragPreviewCard group={activeDragItem.group} />
           ) : (
             <SpaceDragPreviewCard space={activeDragItem.space} />
           )
@@ -715,8 +1168,11 @@ function App() {
           onAddGroup={handleAddGroup}
           onAddSpace={handleAddSpace}
           onClose={() => setWorkspaceDialog(null)}
+          onDeleteBookmark={handleRemoveBookmark}
+          onDeleteGroup={handleDeleteGroup}
           onDeleteSpace={handleDeleteSpace}
           onRenameSpace={handleRenameSpace}
+          onUpdateBookmark={handleUpdateBookmark}
         />
       ) : null}
     </DndContext>
@@ -724,12 +1180,19 @@ function App() {
 }
 
 type GroupSectionProps = {
+  activeSpaceId: string
   group: Group
+  index: number
+  spaces: Space[]
   activeDragItem: ActiveDragItem | null
   dragTarget: DropTarget | null
-  onAddBookmark: () => void
+  onDelete: () => void
+  onMoveToSpace: (spaceId: string) => void
+  onOpen: () => void
+  onRename: (name: string) => void
   onToggle: () => void
-  onRemoveBookmark: (bookmarkId: string) => void
+  onDeleteBookmark: (bookmarkId: string) => void
+  onEditBookmark: (bookmarkId: string) => void
 }
 
 type SpaceCardProps = {
@@ -794,8 +1257,8 @@ function SpaceCard({
         'group relative rounded-md transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
         isActive ? 'bg-[var(--surface)] shadow-[var(--card-shadow)]' : '',
         !isActive ? '[@media(hover:hover)]:hover:bg-white/70' : '',
-        isOver ? 'bg-white/80 shadow-[var(--card-shadow)]' : '',
-        isDragging ? 'opacity-40' : '',
+        isOver ? 'drag-target-snap bg-white/80 shadow-[var(--card-shadow)]' : '',
+        isDragging ? 'opacity-35' : '',
       )}
     >
       <button
@@ -850,12 +1313,6 @@ function SpaceCard({
             onClick={() => onStartRename()}
           />
           <MenuAction
-            disabled
-            icon={<Globe className="size-3.5" />}
-            label="导出空间"
-            onClick={() => undefined}
-          />
-          <MenuAction
             disabled={isDeletingDisabled}
             icon={<Trash2 className="size-3.5" />}
             label="删除空间"
@@ -896,52 +1353,211 @@ function MenuAction({
   )
 }
 
+function WorkspaceSettingsMenu({
+  onExport,
+  onImport,
+}: {
+  onExport: () => void
+  onImport: () => void
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
+
+  const toggleMenu = () => {
+    if (menuPosition) {
+      setMenuPosition(null)
+      return
+    }
+
+    const rect = buttonRef.current?.getBoundingClientRect()
+    if (!rect) {
+      return
+    }
+
+    setMenuPosition({
+      left: Math.min(rect.right + 6, window.innerWidth - 132),
+      top: Math.min(Math.max(8, rect.top - 4), window.innerHeight - 96),
+    })
+  }
+
+  useEffect(() => {
+    if (!menuPosition) {
+      return
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (event.target instanceof Node && rootRef.current?.contains(event.target)) {
+        return
+      }
+
+      setMenuPosition(null)
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuPosition(null)
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [menuPosition])
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-label="空间设置"
+        onClick={toggleMenu}
+        className={clsx(
+          'inline-flex size-7 items-center justify-center rounded-md text-[var(--muted)] transition-[color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:text-[var(--text-strong)]',
+          menuPosition ? 'text-[var(--text-strong)]' : '',
+        )}
+      >
+        <Settings className="size-3.5" />
+      </button>
+      {menuPosition ? (
+        <div
+          style={{ left: menuPosition.left, top: menuPosition.top }}
+          className="fixed z-50 w-[7.5rem] rounded-md bg-white p-1 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6"
+        >
+          <MenuAction
+            icon={<Upload className="size-3.5" />}
+            label="导入"
+            onClick={() => {
+              setMenuPosition(null)
+              onImport()
+            }}
+          />
+          <MenuAction
+            icon={<Download className="size-3.5" />}
+            label="导出"
+            onClick={() => {
+              setMenuPosition(null)
+              onExport()
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function GroupSection({
+  activeSpaceId,
   group,
+  index,
+  spaces,
   activeDragItem,
   dragTarget,
-  onAddBookmark,
+  onDelete,
+  onMoveToSpace,
+  onOpen,
+  onRename,
   onToggle,
-  onRemoveBookmark,
+  onDeleteBookmark,
+  onEditBookmark,
 }: GroupSectionProps) {
+  const [isEditingName, setIsEditingName] = useState(false)
+
+  const { setNodeRef: setGroupDropNodeRef, isOver: isGroupOver } = useDroppable({
+    id: `group-order:${group.id}`,
+    data: {
+      type: 'group-order-target',
+      index,
+    },
+  })
+
+  const { listeners, setNodeRef: setGroupDragNodeRef, transform, isDragging } = useDraggable({
+    id: `group-drag:${group.id}`,
+    data: {
+      type: 'group',
+      group,
+      index,
+    },
+  })
+
   const { setNodeRef, isOver } = useDroppable({
     id: `group:${group.id}`,
     data: {
       type: 'group-target',
       groupId: group.id,
+      index,
     },
   })
 
   const previewItems = buildPreviewItems(group, activeDragItem, dragTarget)
+  const targetSpaces = spaces.filter((space) => space.id !== activeSpaceId)
+
+  const style = transform
+    ? {
+        transform: `translate3d(${transform.x}px, ${transform.y}px, 0)`,
+      }
+    : undefined
+
+  const setGroupNodeRef = (node: HTMLElement | null) => {
+    setGroupDropNodeRef(node)
+    setGroupDragNodeRef(node)
+  }
 
   return (
-    <section className="border-b border-black/6 pb-4 last:border-b-0">
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onToggle}
-          className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-1 text-left text-[var(--text-strong)] transition-[color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:text-black"
-        >
+    <section
+      ref={setGroupNodeRef}
+      style={style}
+      className={clsx(
+        'group/group-section border-b border-black/6 pb-4 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] last:border-b-0',
+        isGroupOver ? 'drag-target-snap bg-[var(--surface-muted)]/55 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)]' : '',
+        isDragging ? 'opacity-35' : '',
+      )}
+    >
+      <div
+        className="flex min-h-8 cursor-grab touch-manipulation items-center justify-between gap-2 rounded-md px-1 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)]"
+        onClick={onToggle}
+        {...listeners}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <GripVertical className="size-3.5 shrink-0 text-[var(--muted)] opacity-55" />
           <ChevronDown
             className={clsx(
               'size-4 text-[var(--muted)] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]',
               group.collapsed ? '-rotate-90' : 'rotate-0',
             )}
           />
-          <span className="text-[14px] font-semibold tracking-[-0.012em]">{group.name}</span>
+          <GroupNameControl
+            isEditing={isEditingName}
+            name={group.name}
+            onCancel={() => setIsEditingName(false)}
+            onStartEditing={() => setIsEditingName(true)}
+            onSubmit={(name) => {
+              onRename(name)
+              setIsEditingName(false)
+            }}
+          />
           <span className="rounded-full bg-[var(--panel)] px-2 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
             {group.items.length}
           </span>
-        </button>
+        </div>
 
-        <button
-          type="button"
-          onClick={onAddBookmark}
-          className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+        <div
+          className="flex shrink-0 items-center gap-0.5 opacity-0 transition-[opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] group-focus-within/group-section:opacity-100 group-hover/group-section:opacity-100"
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
         >
-          <Plus className="size-3.5" />
-          新增标签
-        </button>
+          <GroupActionButton ariaLabel={`后台打开 ${group.name}`} disabled={group.items.length === 0} onClick={onOpen}>
+            <ExternalLink className="size-3.5" />
+          </GroupActionButton>
+          <GroupActionButton ariaLabel={`删除 ${group.name}`} onClick={onDelete}>
+            <Trash2 className="size-3.5" />
+          </GroupActionButton>
+          <GroupMoveMenu spaces={targetSpaces} groupName={group.name} onMoveToSpace={onMoveToSpace} />
+        </div>
       </div>
 
       <div
@@ -972,8 +1588,10 @@ function GroupSection({
                       key={item.id}
                       bookmark={item}
                       groupId={group.id}
-                      index={index}
-                      onRemove={() => onRemoveBookmark(item.id)}
+                      groupIndex={index}
+                      index={getOriginalBookmarkIndex(group, item)}
+                      onDelete={() => onDeleteBookmark(item.id)}
+                      onEdit={() => onEditBookmark(item.id)}
                     />
                   ),
                 )}
@@ -983,6 +1601,217 @@ function GroupSection({
         </div>
       </div>
     </section>
+  )
+}
+
+function GroupNameControl({
+  isEditing,
+  name,
+  onCancel,
+  onStartEditing,
+  onSubmit,
+}: {
+  isEditing: boolean
+  name: string
+  onCancel: () => void
+  onStartEditing: () => void
+  onSubmit: (name: string) => void
+}) {
+  if (isEditing) {
+    return (
+      <GroupNameEditor
+        initialValue={name}
+        onCancel={onCancel}
+        onSubmit={onSubmit}
+      />
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        event.stopPropagation()
+        onStartEditing()
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+      className="min-w-0 truncate rounded-md px-1 text-left text-[15px] font-medium leading-5 text-[var(--text-strong)] transition-[background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-white/70"
+    >
+      {name}
+    </button>
+  )
+}
+
+function GroupNameEditor({
+  initialValue,
+  onCancel,
+  onSubmit,
+}: {
+  initialValue: string
+  onCancel: () => void
+  onSubmit: (name: string) => void
+}) {
+  const [draft, setDraft] = useState(initialValue)
+  const shouldSubmitOnBlurRef = useRef(true)
+
+  return (
+    <input
+      autoFocus
+      value={draft}
+      onBlur={() => {
+        if (shouldSubmitOnBlurRef.current) {
+          onSubmit(draft)
+        }
+      }}
+      onChange={(event) => setDraft(event.target.value)}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation()
+
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          shouldSubmitOnBlurRef.current = false
+          onSubmit(draft)
+          return
+        }
+
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          shouldSubmitOnBlurRef.current = false
+          onCancel()
+        }
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+      className="h-9 min-w-0 flex-1 rounded-md bg-white px-2 text-[15px] font-medium leading-5 text-[var(--text-strong)] outline-none shadow-[inset_0_0_0_1px_rgba(39,118,84,0.2)]"
+    />
+  )
+}
+
+type GroupActionButtonProps = {
+  ariaLabel: string
+  children: ReactNode
+  disabled?: boolean
+  onClick: () => void
+}
+
+const GroupActionButton = forwardRef<HTMLButtonElement, GroupActionButtonProps>(function GroupActionButton({
+  ariaLabel,
+  children,
+  disabled = false,
+  onClick,
+}, ref) {
+  return (
+    <button
+      ref={ref}
+      type="button"
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={onClick}
+      className={clsx(
+        'inline-flex size-7 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+        disabled
+          ? 'cursor-not-allowed opacity-35'
+          : '[@media(hover:hover)]:hover:bg-white/80 [@media(hover:hover)]:hover:text-[var(--text-strong)]',
+      )}
+    >
+      {children}
+    </button>
+  )
+})
+
+function GroupMoveMenu({
+  groupName,
+  spaces,
+  onMoveToSpace,
+}: {
+  groupName: string
+  spaces: Space[]
+  onMoveToSpace: (spaceId: string) => void
+}) {
+  const hasTargets = spaces.length > 0
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
+
+  const openMenu = () => {
+    const rect = buttonRef.current?.getBoundingClientRect()
+    if (!rect) {
+      return
+    }
+
+    setMenuPosition({
+      left: Math.min(rect.right + 6, window.innerWidth - 152),
+      top: Math.min(Math.max(8, rect.top), window.innerHeight - 96),
+    })
+  }
+
+  const toggleMenu = () => {
+    if (menuPosition) {
+      setMenuPosition(null)
+      return
+    }
+
+    openMenu()
+  }
+
+  useEffect(() => {
+    if (!menuPosition) {
+      return
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (event.target instanceof Node && rootRef.current?.contains(event.target)) {
+        return
+      }
+
+      setMenuPosition(null)
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuPosition(null)
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [menuPosition])
+
+  return (
+    <div
+      ref={rootRef}
+      className="relative"
+    >
+      <GroupActionButton ref={buttonRef} ariaLabel={`移动 ${groupName}`} disabled={!hasTargets} onClick={toggleMenu}>
+        <ListTree className="size-3.5" />
+      </GroupActionButton>
+      {hasTargets && menuPosition ? (
+        <div
+          data-group-move-menu={groupName}
+          style={{ left: menuPosition.left, top: menuPosition.top }}
+          className="fixed z-[70] w-[9rem] rounded-md bg-white p-1 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6"
+        >
+          {spaces.map((space) => (
+            <button
+              key={space.id}
+              type="button"
+              onClick={() => {
+                onMoveToSpace(space.id)
+                setMenuPosition(null)
+              }}
+              className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--text-strong)] transition-[background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
+            >
+              <span className="min-w-0 flex-1 truncate">{space.name}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -1010,7 +1839,7 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
       className={clsx(
         'flex w-full min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow)] transition-[background-color,box-shadow,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 active:scale-[0.95] touch-manipulation',
         isDragging
-          ? 'cursor-grabbing opacity-70 shadow-[var(--card-shadow-strong)]'
+          ? 'cursor-grabbing opacity-35 shadow-[var(--card-shadow-strong)]'
           : 'cursor-grab [@media(hover:hover)]:hover:bg-[var(--surface-muted)]',
       )}
       {...listeners}
@@ -1026,7 +1855,7 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
 
 function DragPreviewCard({ tab }: BrowserTabCardProps) {
   return (
-    <div className="flex min-h-[46px] w-[272px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow-strong)]">
+    <div className="drag-preview-float flex min-h-[46px] w-[272px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
       <SiteIcon src={tab.favIconUrl} label={tab.title} />
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">{tab.title}</div>
     </div>
@@ -1035,7 +1864,7 @@ function DragPreviewCard({ tab }: BrowserTabCardProps) {
 
 function SavedTabDragPreviewCard({ bookmark }: { bookmark: Bookmark }) {
   return (
-    <div className="flex min-h-[46px] w-[272px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow-strong)]">
+    <div className="drag-preview-float flex min-h-[46px] w-[272px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
       <SiteIcon src={bookmark.icon} label={bookmark.name} />
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
         {bookmark.name}
@@ -1046,7 +1875,7 @@ function SavedTabDragPreviewCard({ bookmark }: { bookmark: Bookmark }) {
 
 function SpaceDragPreviewCard({ space }: { space: Space }) {
   return (
-    <div className="w-[208px] rounded-md bg-white shadow-[var(--card-shadow-strong)]">
+    <div className="drag-preview-float w-[208px] rounded-md bg-white shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
       <div className="flex items-center rounded-md px-2.5 py-2 text-left text-[var(--text-strong)]">
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-medium">{space.name}</div>
@@ -1056,19 +1885,39 @@ function SpaceDragPreviewCard({ space }: { space: Space }) {
   )
 }
 
+function GroupDragPreviewCard({ group }: { group: Group }) {
+  return (
+    <div className="drag-preview-float w-[420px] rounded-md bg-white px-2 py-2 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
+      <div className="flex items-center gap-2 text-left text-[var(--text-strong)]">
+        <GripVertical className="size-3.5 shrink-0 text-[var(--muted)]" />
+        <div className="min-w-0 flex-1 truncate text-[15px] font-medium leading-5">{group.name}</div>
+        <div className="rounded-full bg-[var(--panel)] px-2 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+          {group.items.length}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 type BookmarkDropTargetCardProps = {
   bookmark: Group['items'][number]
   groupId: string
+  groupIndex: number
   index: number
-  onRemove: () => void
+  onDelete: () => void
+  onEdit: () => void
 }
 
-function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: BookmarkDropTargetCardProps) {
+function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete, onEdit }: BookmarkDropTargetCardProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
   const { setNodeRef: setDroppableNodeRef, isOver } = useDroppable({
     id: `bookmark:${bookmark.id}`,
     data: {
       type: 'bookmark-target',
       groupId,
+      groupIndex,
       index,
     },
   })
@@ -1089,7 +1938,57 @@ function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: Bookmark
       }
     : undefined
 
-  const setNodeRef = (node: HTMLElement | null) => {
+  const openMenu = () => {
+    const rect = buttonRef.current?.getBoundingClientRect()
+    if (!rect) {
+      return
+    }
+
+    setMenuPosition({
+      left: Math.min(rect.right + 6, window.innerWidth - 124),
+      top: Math.min(Math.max(8, rect.top - 4), window.innerHeight - 92),
+    })
+  }
+
+  const toggleMenu = () => {
+    if (menuPosition) {
+      setMenuPosition(null)
+      return
+    }
+
+    openMenu()
+  }
+
+  useEffect(() => {
+    if (!menuPosition) {
+      return
+    }
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (event.target instanceof Node && rootRef.current?.contains(event.target)) {
+        return
+      }
+
+      setMenuPosition(null)
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuPosition(null)
+      }
+    }
+
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [menuPosition])
+
+  const setNodeRef = (node: HTMLDivElement | null) => {
+    rootRef.current = node
     setDroppableNodeRef(node)
     setDraggableNodeRef(node)
   }
@@ -1099,8 +1998,8 @@ function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: Bookmark
       ref={setNodeRef}
       style={style}
       className={clsx(
-        'group relative transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
-        isOver ? 'opacity-80' : '',
+        'group relative transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
+        isOver ? 'drag-target-snap opacity-85' : '',
         isDragging ? 'opacity-35' : '',
       )}
       {...listeners}
@@ -1109,7 +2008,7 @@ function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: Bookmark
       <a
         href={bookmark.url}
         title={bookmark.name}
-        className="flex min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 pr-7 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/5 transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
+        className="flex min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 pr-8 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/5 transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
       >
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
         <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
@@ -1118,20 +2017,55 @@ function BookmarkDropTargetCard({ bookmark, groupId, index, onRemove }: Bookmark
       </a>
 
       <button
+        ref={buttonRef}
         type="button"
-        aria-label={`删除 ${bookmark.name}`}
-        onClick={onRemove}
-        className="absolute right-1.5 top-1.5 inline-flex size-6 items-center justify-center rounded-md bg-[var(--surface)]/96 text-[var(--muted)] opacity-0 shadow-[var(--card-shadow)] transition-[opacity,transform,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+        aria-label={`${bookmark.name} 设置`}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          toggleMenu()
+        }}
+        onPointerDown={(event) => event.stopPropagation()}
+        className={clsx(
+          'absolute right-1.5 top-1/2 z-30 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]',
+          menuPosition ? 'opacity-100' : '',
+        )}
       >
-        <X className="size-3" />
+        <MoreHorizontal className="size-3.5" />
       </button>
+
+      {menuPosition ? (
+        <div
+          style={{ left: menuPosition.left, top: menuPosition.top }}
+          className="fixed z-50 w-[6.75rem] rounded-md bg-white p-1 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6"
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <MenuAction
+            icon={<Pencil className="size-3.5" />}
+            label="编辑"
+            onClick={() => {
+              setMenuPosition(null)
+              onEdit()
+            }}
+          />
+          <MenuAction
+            icon={<Trash2 className="size-3.5" />}
+            label="删除"
+            onClick={() => {
+              setMenuPosition(null)
+              onDelete()
+            }}
+          />
+        </div>
+      ) : null}
     </div>
   )
 }
 
 function PreviewBookmarkCard({ bookmark }: { bookmark: Group['items'][number] }) {
   return (
-    <div className="min-h-[46px] rounded-md border border-dashed border-[var(--accent)]/35 bg-[var(--accent-soft)] p-1 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)] transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]">
+    <div className="drag-slot-snap min-h-[46px] rounded-md border border-dashed border-[var(--accent)]/35 bg-[var(--accent-soft)] p-1 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)] transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]">
       <div className="flex h-full items-center gap-2 rounded-[5px] bg-white/72 px-2 text-left">
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
         <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
@@ -1159,8 +2093,11 @@ type WorkspaceDialogModalProps = {
   onAddGroup: (name: string) => void
   onAddSpace: (name: string) => void
   onClose: () => void
+  onDeleteBookmark: (groupId: string, bookmarkId: string) => void
+  onDeleteGroup: (groupId: string) => void
   onDeleteSpace: (spaceId: string) => void
   onRenameSpace: (spaceId: string, name: string) => void
+  onUpdateBookmark: (groupId: string, bookmarkId: string, draft: BookmarkDraft) => void
 }
 
 function WorkspaceDialogModal({
@@ -1171,11 +2108,17 @@ function WorkspaceDialogModal({
   onAddGroup,
   onAddSpace,
   onClose,
+  onDeleteBookmark,
+  onDeleteGroup,
   onDeleteSpace,
   onRenameSpace,
+  onUpdateBookmark,
 }: WorkspaceDialogModalProps) {
   const renameSpace = dialog.type === 'rename-space' ? findSpace(workspace, dialog.spaceId) : null
   const deleteSpace = dialog.type === 'delete-space' ? findSpace(workspace, dialog.spaceId) : null
+  const deleteGroup = dialog.type === 'delete-group' ? findGroup(activeSpace, dialog.groupId) : null
+  const deleteBookmark = dialog.type === 'delete-bookmark' ? findBookmark(activeSpace, dialog.groupId, dialog.bookmarkId) : null
+  const editBookmark = dialog.type === 'edit-bookmark' ? findBookmark(activeSpace, dialog.groupId, dialog.bookmarkId) : null
   const bookmarkGroup = dialog.type === 'create-bookmark' ? findGroup(activeSpace, dialog.groupId) : null
 
   let title = '新建空间'
@@ -1209,6 +2152,21 @@ function WorkspaceDialogModal({
     body = <BookmarkComposer onCancel={onClose} onSubmit={(draft) => onAddBookmark(bookmarkGroup.id, draft)} />
   }
 
+  if (dialog.type === 'edit-bookmark' && editBookmark) {
+    title = '编辑标签'
+    body = (
+      <BookmarkComposer
+        initialValue={{
+          name: editBookmark.bookmark.name,
+          url: editBookmark.bookmark.url,
+        }}
+        submitLabel="保存"
+        onCancel={onClose}
+        onSubmit={(draft) => onUpdateBookmark(editBookmark.group.id, editBookmark.bookmark.id, draft)}
+      />
+    )
+  }
+
   if (dialog.type === 'delete-space' && deleteSpace) {
     title = '删除空间'
     body = (
@@ -1226,6 +2184,58 @@ function WorkspaceDialogModal({
           <button
             type="button"
             onClick={() => onDeleteSpace(deleteSpace.id)}
+            className="inline-flex min-h-8 items-center rounded-md bg-red-600 px-2.5 text-[13px] font-medium text-white transition-[transform,filter] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:brightness-[1.03]"
+          >
+            删除
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (dialog.type === 'delete-bookmark' && deleteBookmark) {
+    title = '删除标签'
+    body = (
+      <div>
+        <p className="text-[13px] leading-5 text-[var(--text-strong)]">确定删除「{deleteBookmark.bookmark.name}」吗？</p>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--muted)]">只会删除保存的标签，不会关闭浏览器里已经打开的网页。</p>
+        <div className="mt-3 flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => onDeleteBookmark(deleteBookmark.group.id, deleteBookmark.bookmark.id)}
+            className="inline-flex min-h-8 items-center rounded-md bg-red-600 px-2.5 text-[13px] font-medium text-white transition-[transform,filter] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:brightness-[1.03]"
+          >
+            删除
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (dialog.type === 'delete-group' && deleteGroup) {
+    title = '删除分组'
+    body = (
+      <div>
+        <p className="text-[13px] leading-5 text-[var(--text-strong)]">确定删除「{deleteGroup.name}」吗？</p>
+        <p className="mt-1 text-[12px] leading-5 text-[var(--muted)]">分组内的标签会一起删除。</p>
+        <div className="mt-3 flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => onDeleteGroup(deleteGroup.id)}
             className="inline-flex min-h-8 items-center rounded-md bg-red-600 px-2.5 text-[13px] font-medium text-white transition-[transform,filter] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:brightness-[1.03]"
           >
             删除
@@ -1297,14 +2307,18 @@ function NameComposer({ autoFocus = false, initialValue = '', onCancel, onSubmit
 }
 
 function BookmarkComposer({
+  initialValue,
   onCancel,
   onSubmit,
+  submitLabel = '添加',
 }: {
+  initialValue?: BookmarkDraft
   onCancel: () => void
   onSubmit: (draft: BookmarkDraft) => void
+  submitLabel?: string
 }) {
-  const [name, setName] = useState('')
-  const [url, setUrl] = useState('')
+  const [name, setName] = useState(initialValue?.name ?? '')
+  const [url, setUrl] = useState(initialValue?.url ?? '')
 
   return (
     <form
@@ -1318,7 +2332,7 @@ function BookmarkComposer({
           autoFocus
           value={name}
           onChange={(event) => setName(event.target.value)}
-          placeholder="名称"
+          placeholder="标题"
           className="w-full rounded-md bg-[var(--panel)] px-2.5 py-2 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] focus-visible:shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22)]"
         />
         <input
@@ -1340,7 +2354,7 @@ function BookmarkComposer({
           type="submit"
           className="inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white transition-[transform,filter] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:brightness-[1.03]"
         >
-          添加
+          {submitLabel}
         </button>
       </div>
     </form>
@@ -1367,7 +2381,7 @@ function SiteIcon({ src, label }: { src?: string; label: string }) {
       alt=""
       width={28}
       height={28}
-      className="size-7 shrink-0 rounded-md bg-[var(--panel)] object-cover p-1 outline outline-1 outline-black/6"
+      className="size-7 shrink-0 rounded-md object-contain"
       loading="lazy"
       onError={() => setFailedSrc(src)}
     />
@@ -1407,6 +2421,12 @@ function formatTimestampGroupName(date: Date) {
   const pad = (value: number) => String(value).padStart(2, '0')
 
   return `${date.getFullYear()}年${pad(date.getMonth() + 1)}月${pad(date.getDate())}日${pad(date.getHours())}时${pad(date.getMinutes())}分${pad(date.getSeconds())}秒`
+}
+
+function formatDateForFileName(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, '0')
+
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
 }
 
 function buildPreviewItems(
@@ -1457,6 +2477,24 @@ function resolveSpaceDropTarget(
   const index = Number(data.index)
   return {
     index: Math.max(0, Math.min(index, workspace.spaces.length - 1)),
+  }
+}
+
+function resolveGroupDropTarget(
+  activeSpace: Space,
+  data: Record<string, unknown> | undefined,
+): GroupDropTarget | null {
+  if (!data) {
+    return null
+  }
+
+  if (data.type !== 'group-order-target' && data.type !== 'group-target' && data.type !== 'bookmark-target') {
+    return null
+  }
+
+  const index = data.type === 'bookmark-target' ? Number(data.groupIndex) : Number(data.index)
+  return {
+    index: Math.max(0, Math.min(index, activeSpace.groups.length - 1)),
   }
 }
 
@@ -1615,6 +2653,82 @@ function moveSpace(
   }
 }
 
+function moveGroupWithinSpace(
+  workspace: WorkspaceState,
+  spaceId: string,
+  activeDragItem: Extract<ActiveDragItem, { type: 'group' }>,
+  target: GroupDropTarget,
+) {
+  const nextIndex =
+    activeDragItem.index < target.index ? Math.max(0, target.index - 1) : target.index
+
+  if (nextIndex === activeDragItem.index) {
+    return workspace
+  }
+
+  return {
+    ...workspace,
+    spaces: workspace.spaces.map((space) => {
+      if (space.id !== spaceId) {
+        return space
+      }
+
+      const nextGroups = [...space.groups]
+      const [movedGroup] = nextGroups.splice(activeDragItem.index, 1)
+
+      if (!movedGroup) {
+        return space
+      }
+
+      nextGroups.splice(nextIndex, 0, movedGroup)
+
+      return {
+        ...space,
+        groups: nextGroups,
+      }
+    }),
+  }
+}
+
+function moveGroupToSpace(
+  workspace: WorkspaceState,
+  sourceSpaceId: string,
+  groupId: string,
+  targetSpaceId: string,
+) {
+  if (sourceSpaceId === targetSpaceId) {
+    return workspace
+  }
+
+  const sourceSpace = workspace.spaces.find((space) => space.id === sourceSpaceId)
+  const groupToMove = sourceSpace?.groups.find((group) => group.id === groupId)
+
+  if (!groupToMove) {
+    return workspace
+  }
+
+  return {
+    ...workspace,
+    spaces: workspace.spaces.map((space) => {
+      if (space.id === sourceSpaceId) {
+        return {
+          ...space,
+          groups: space.groups.filter((group) => group.id !== groupId),
+        }
+      }
+
+      if (space.id === targetSpaceId) {
+        return {
+          ...space,
+          groups: [...space.groups, groupToMove],
+        }
+      }
+
+      return space
+    }),
+  }
+}
+
 function insertPreviewItem(items: Group['items'], bookmark: Bookmark, index: number) {
   const previewBookmark = {
     ...bookmark,
@@ -1628,8 +2742,21 @@ function insertPreviewItem(items: Group['items'], bookmark: Bookmark, index: num
   return nextItems
 }
 
+function getOriginalBookmarkIndex(group: Group, bookmark: Bookmark) {
+  const index = group.items.findIndex((item) => item.id === bookmark.id)
+
+  return index === -1 ? group.items.length : index
+}
+
 function countBookmarks(space: Space) {
   return space.groups.reduce((total, group) => total + group.items.length, 0)
+}
+
+function countUnsupportedItems(space: Space) {
+  return (
+    (space.unsupportedItemCount ?? 0) +
+    space.groups.reduce((total, group) => total + (group.unsupportedItemCount ?? 0), 0)
+  )
 }
 
 function findSpace(workspace: WorkspaceState, spaceId: string) {
@@ -1638,6 +2765,17 @@ function findSpace(workspace: WorkspaceState, spaceId: string) {
 
 function findGroup(space: Space, groupId: string) {
   return space.groups.find((group) => group.id === groupId) ?? null
+}
+
+function findBookmark(space: Space, groupId: string, bookmarkId: string) {
+  const group = findGroup(space, groupId)
+  const bookmark = group?.items.find((item) => item.id === bookmarkId) ?? null
+
+  return group && bookmark ? { group, bookmark } : null
+}
+
+function toDragTransform(transform: { x: number; y: number; scaleX: number; scaleY: number }) {
+  return `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scaleX}, ${transform.scaleY})`
 }
 
 export default App

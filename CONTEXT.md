@@ -24,15 +24,36 @@ _Avoid_: Saved tab, bookmark
 The center column where the active **Space**, its **Groups**, and **Saved tabs** are arranged.
 _Avoid_: Main panel, board
 
+**Workspace backup**:
+A complete portable snapshot of all **Spaces**, **Groups**, and **Saved tabs** in the workspace.
+_Avoid_: Space export, sync payload
+
+**Sync root**:
+A browser bookmark folder owned by Mytab that bounds bookmark-based sync for **Spaces**, **Groups**, and **Saved tabs**.
+_Avoid_: Root bookmark folder, mytab folder
+
 ## Relationships
 
+- A **Sync root** contains zero or more **Spaces**.
+- A browser bookmark folder placed directly inside the **Sync root** becomes a **Space**.
+- The **Sync root** is the source of truth for synced **Spaces**, **Groups**, and **Saved tabs**.
 - A **Space** contains zero or more **Groups**.
 - A **Group** contains zero or more **Saved tabs**.
+- A **Space**, **Group**, or **Saved tab** synced from browser bookmarks keeps the identity of its source bookmark node.
+- Browser bookmarks placed outside a **Group** inside the **Sync root** are unsupported sync items until the user moves them into a **Group**.
+- Browser bookmark folders placed inside a **Group** are unsupported sync items and are not recursively synced.
 - A **Browser tab** becomes a **Saved tab** when the user collects it into a **Group**.
 - Multiple **Browser tabs** can be collected together into a new timestamp-named **Group**.
+- A **Group** can be reordered within a **Space**.
+- A **Group** can be moved from one **Space** to another with its **Saved tabs**.
+- Opening a **Group** creates **Browser tabs** from its **Saved tabs** without removing the **Saved tabs**.
 - A **Saved tab** can be reordered within a **Group** or moved to another **Group** in the same **Space**.
+- A **Saved tab** can be edited by changing its title or URL.
+- Deleting a **Saved tab** removes only the stored shortcut and does not close any **Browser tab**.
 - A **Space** can be reordered within the workspace.
 - The **Content stage** shows exactly one active **Space** at a time.
+- Importing a **Workspace backup** replaces all current **Spaces** with the backup contents.
+- Exporting a **Workspace backup** captures all current **Spaces** in their listed order.
 
 ## Example dialogue
 

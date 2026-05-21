@@ -10,17 +10,20 @@ export type Group = {
   name: string
   collapsed: boolean
   items: Bookmark[]
+  unsupportedItemCount?: number
 }
 
 export type Space = {
   id: string
   name: string
   groups: Group[]
+  unsupportedItemCount?: number
 }
 
 export type WorkspaceState = {
   activeSpaceId: string
   spaces: Space[]
+  unsupportedItemCount?: number
 }
 
 export type SpaceDropTarget = {

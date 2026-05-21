@@ -66,6 +66,14 @@ export async function removeBrowserTab(tabId: number) {
   await chrome.tabs.remove(tabId)
 }
 
+export async function openUrlsInBackground(urls: string[]) {
+  if (!hasChromeTabs()) {
+    return
+  }
+
+  await Promise.allSettled(urls.map((url) => chrome.tabs.create({ url, active: false })))
+}
+
 export function subscribeToTabChanges(onChange: () => void) {
   if (!hasChromeTabs()) {
     return () => undefined
