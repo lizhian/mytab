@@ -2362,6 +2362,10 @@ function BookmarkComposer({
 }
 
 function SiteIcon({ src, label }: { src?: string; label: string }) {
+  return <SiteIconImage key={src ?? 'missing'} src={src} label={label} />
+}
+
+function SiteIconImage({ src, label }: { src?: string; label: string }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
 
   if (!src || failedSrc === src) {
