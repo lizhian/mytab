@@ -1228,22 +1228,22 @@ function App() {
       </a>
 
       <div className="h-screen overflow-hidden bg-[var(--canvas)] text-[var(--text)]">
-        <div className="grid h-screen min-w-[960px] grid-cols-[1fr_3fr_1fr] overflow-hidden">
+        <div className="grid h-screen min-w-[960px] grid-cols-[2fr_9fr_3fr] overflow-hidden">
           <aside className="flex h-screen min-h-0 flex-col overflow-hidden border-r border-black/6 bg-[var(--sidebar)]">
             <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2.5">
               <h1 className="text-[15px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
                 空间
               </h1>
               <div className="flex items-center gap-1">
+                <PlainIconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
+                  <Plus className="size-3.5" />
+                </PlainIconButton>
                 <WorkspaceSettingsMenu
                   onExport={handleExportWorkspaceBackup}
                   onImport={() => backupFileInputRef.current?.click()}
                   onOpenS3Sync={() => setWorkspaceDialog({ type: 's3-sync' })}
                   s3Status={describeS3SyncStatus(s3SyncSettings)}
                 />
-                <PlainIconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
-                  <Plus className="size-3.5" />
-                </PlainIconButton>
               </div>
               <input
                 ref={backupFileInputRef}
@@ -1534,7 +1534,7 @@ function SpaceCard({
         )}
       >
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[13px] font-medium">{space.name}</div>
+          <div className="truncate text-[15px] font-medium">{space.name}</div>
         </div>
       </button>
 
