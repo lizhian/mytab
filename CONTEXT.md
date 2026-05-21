@@ -32,11 +32,16 @@ _Avoid_: Space export, sync payload
 A browser bookmark folder owned by Mytab that bounds bookmark-based sync for **Spaces**, **Groups**, and **Saved tabs**.
 _Avoid_: Root bookmark folder, mytab folder
 
+**Remote workspace snapshot**:
+A portable **Workspace backup** stored outside the browser so another device can import the same workspace state.
+_Avoid_: S3 source of truth, remote database
+
 ## Relationships
 
 - A **Sync root** contains zero or more **Spaces**.
 - A browser bookmark folder placed directly inside the **Sync root** becomes a **Space**.
 - The **Sync root** is the source of truth for synced **Spaces**, **Groups**, and **Saved tabs**.
+- A **Remote workspace snapshot** mirrors a **Workspace backup** without replacing the **Sync root** as the source of truth.
 - A **Space** contains zero or more **Groups**.
 - A **Group** contains zero or more **Saved tabs**.
 - A **Space**, **Group**, or **Saved tab** synced from browser bookmarks keeps the identity of its source bookmark node.

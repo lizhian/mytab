@@ -4,6 +4,7 @@
   "description": "A compact new tab workspace for collecting and organizing your current browser tabs.",
   "version": "0.1.0",
   "permissions": ["tabs", "storage", "bookmarks", "favicon"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
   "chrome_url_overrides": {
     "newtab": "index.html"
   }
