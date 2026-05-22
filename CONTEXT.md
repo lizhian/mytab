@@ -20,6 +20,10 @@ _Avoid_: Bookmark, link, card
 An open tab in the current browser window that has not yet been collected into the active **Space**.
 _Avoid_: Saved tab, bookmark
 
+**Pinned browser tab**:
+A **Browser tab** pinned in the browser window because the user expects it to stay in the session.
+_Avoid_: Fixed tab, pinned saved tab
+
 **Content stage**:
 The center column where the active **Space**, its **Groups**, and **Saved tabs** are arranged.
 _Avoid_: Main panel, board
@@ -50,6 +54,7 @@ _Avoid_: S3 source of truth, remote database
 - Browser bookmark folders placed inside a **Group** are unsupported sync items and are not recursively synced.
 - A **Browser tab** becomes a **Saved tab** when the user collects it into a **Group**.
 - Multiple **Browser tabs** can be collected together into a new timestamp-named **Group**.
+- A **Pinned browser tab** can be collected manually into a **Group**, but bulk collection skips **Pinned browser tabs**.
 - A **Group** can be reordered within a **Space**.
 - A **Group** can be moved from one **Space** to another with its **Saved tabs**.
 - Opening a **Group** creates **Browser tabs** from its **Saved tabs** without removing the **Saved tabs**.
@@ -72,7 +77,11 @@ _Avoid_: S3 source of truth, remote database
 > **Dev:** "When all current **Browser tabs** are collected into a new **Group**, should those tabs stay open in the browser?"
 > **Domain expert:** "No — bulk collection follows the same rule as single-tab collection: remove the original **Browser tabs** from the session."
 
+> **Dev:** "Should a **Pinned browser tab** be collected when the user saves all current **Browser tabs** into a new **Group**?"
+> **Domain expert:** "No — pinned tabs are meant to stay in the browser session unless the user collects one manually."
+
 ## Flagged ambiguities
 
 - "tab" can mean either **Browser tab** or **Saved tab**. Use **Browser tab** for live browser state and **Saved tab** for collected shortcuts.
+- "fixed tab" means **Pinned browser tab** when referring to a browser-pinned live tab; it does not mean a **Saved tab** that cannot move.
 - "organize tabs" means reordering **Browser tabs** in the browser window; it does not mean sorting **Saved tabs** inside a **Group**.

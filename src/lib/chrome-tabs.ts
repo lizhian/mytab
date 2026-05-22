@@ -2,6 +2,7 @@ export type BrowserTab = {
   id: number
   title: string
   url: string
+  pinned: boolean
   favIconUrl?: string
 }
 
@@ -74,6 +75,7 @@ const toBrowserTab = (tab: chrome.tabs.Tab): BrowserTab => ({
   id: tab.id as number,
   title: tab.title?.trim() || '未命名标签',
   url: tab.url as string,
+  pinned: Boolean(tab.pinned),
   favIconUrl: tab.favIconUrl,
 })
 

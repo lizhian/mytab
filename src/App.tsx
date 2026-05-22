@@ -29,6 +29,7 @@ import {
   ListTree,
   MoreHorizontal,
   Pencil,
+  Pin,
   Plus,
   RefreshCw,
   SaveAll,
@@ -469,6 +470,7 @@ function App() {
   }, [workspace])
 
   const browserTabCount = browserTabs.length
+  const collectableBrowserTabCount = browserTabs.filter((tab) => !tab.pinned).length
 
   const onDragStart = (event: DragStartEvent) => {
     const data = event.active.data.current
@@ -755,11 +757,12 @@ function App() {
   }
 
   const handleSaveCurrentTabs = async () => {
-    if (!workspace || !activeSpace || browserTabs.length === 0) {
+    const tabsToCollect = browserTabs.filter((tab) => !tab.pinned)
+
+    if (!workspace || !activeSpace || tabsToCollect.length === 0) {
       return
     }
 
-    const tabsToCollect = browserTabs
     const group: Group = {
       id: crypto.randomUUID(),
       name: formatTimestampGroupName(new Date()),
@@ -1368,7 +1371,7 @@ function App() {
                 </div>
                 <PlainIconButton
                   ariaLabel="保存当前标签"
-                  disabled={browserTabs.length === 0}
+                  disabled={collectableBrowserTabCount === 0}
                   onClick={() => void handleSaveCurrentTabs()}
                 >
                   <SaveAll className="size-4" />
@@ -2159,6 +2162,7 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
         {tab.title}
       </div>
+      {tab.pinned ? <Pin className="size-3.5 shrink-0 text-[var(--muted)]" aria-label="固定标签" /> : null}
     </button>
   )
 }
