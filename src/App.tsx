@@ -1217,11 +1217,13 @@ function App() {
               <div className="flex items-center gap-1">
                 {s3SyncSettings.dirty ? (
                   <div
-                    title="有本机改动未同步"
                     aria-label="有本机改动未同步"
-                    className="inline-flex size-7 items-center justify-center rounded-md text-amber-700"
+                    className="group/dirty-sync relative inline-flex size-7 items-center justify-center rounded-md text-amber-700"
                   >
                     <CircleAlert className="size-3.5 text-amber-700" />
+                    <div className="pointer-events-none absolute right-0 top-[calc(100%+0.375rem)] z-[80] whitespace-nowrap rounded-md bg-[var(--text-strong)] px-2 py-1 text-[12px] font-medium text-white opacity-0 shadow-[var(--card-shadow-strong)] transition-opacity duration-150 group-hover/dirty-sync:opacity-100 group-focus-within/dirty-sync:opacity-100">
+                      有本机改动未同步
+                    </div>
                   </div>
                 ) : null}
                 <PlainIconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
