@@ -132,6 +132,8 @@ type GroupDropTarget = {
   index: number
 }
 
+const S3_AUTO_SYNC_INTERVAL_MS = 60_000
+
 const dragDropAnimation: DropAnimation = {
   duration: 260,
   easing: 'cubic-bezier(0.2, 0.9, 0.2, 1)',
@@ -197,12 +199,14 @@ function App() {
       return
     }
 
+    const settings = await loadS3SyncSettings()
     const nextSettings = {
-      ...s3SyncSettings,
+      ...settings,
       dirty: true,
+      localWorkspaceVersion: Date.now(),
     }
     await updateS3SyncSettings(nextSettings)
-  }, [s3SyncSettings, updateS3SyncSettings])
+  }, [updateS3SyncSettings])
 
   const pushLocalToS3 = useCallback(async () => {
     const currentWorkspace = workspaceRef.current
@@ -229,6 +233,7 @@ function App() {
       await updateS3SyncSettings({
         ...settings,
         dirty: false,
+        localWorkspaceVersion: backup.version,
         lastUploadedVersion: backup.version,
         conflictRemoteVersion: undefined,
         lastSyncedAt: new Date().toISOString(),
@@ -277,6 +282,7 @@ function App() {
       await updateS3SyncSettings({
         ...settings,
         dirty: false,
+        localWorkspaceVersion: remoteBackup.version,
         lastAppliedRemoteVersion: remoteBackup.version,
         conflictRemoteVersion: undefined,
         lastSyncedAt: new Date().toISOString(),
@@ -287,6 +293,102 @@ function App() {
       await updateS3SyncSettings({
         ...settings,
         lastError: error instanceof Error ? error.message : '远程覆盖本地失败',
+      })
+    } finally {
+      isS3SyncingRef.current = false
+      setS3Operation(null)
+    }
+  }, [reloadWorkspace, showToast, updateS3SyncSettings])
+
+  const performAutoS3Sync = useCallback(async () => {
+    if (isS3SyncingRef.current || !hasS3SyncSupport()) {
+      return
+    }
+
+    const settings = await loadS3SyncSettings()
+    setS3SyncSettings(settings)
+
+    if (!settings.enabled || !isCompleteS3Config(settings.config)) {
+      return
+    }
+
+    isS3SyncingRef.current = true
+
+    try {
+      const remoteBackup = await fetchRemoteWorkspaceBackup(settings.config)
+
+      if (!remoteBackup) {
+        const currentWorkspace = await loadState()
+        setS3Operation('push')
+        const backup = await uploadWorkspaceSnapshot(settings.config, currentWorkspace)
+        await updateS3SyncSettings({
+          ...settings,
+          dirty: false,
+          localWorkspaceVersion: backup.version,
+          lastUploadedVersion: backup.version,
+          conflictRemoteVersion: undefined,
+          lastSyncedAt: new Date().toISOString(),
+          lastError: undefined,
+        })
+        showToast('自动同步成功：本地已覆盖远程')
+        return
+      }
+
+      if (!settings.localWorkspaceVersion) {
+        await updateS3SyncSettings({
+          ...settings,
+          conflictRemoteVersion: remoteBackup.version,
+          lastError: '请先手动同步一次，建立自动同步基线',
+        })
+        return
+      }
+
+      if (remoteBackup.version > settings.localWorkspaceVersion) {
+        setS3Operation('pull')
+        suppressS3DirtyUntilRef.current = Date.now() + 3000
+        await applyRemoteWorkspaceBackup(remoteBackup)
+        await reloadWorkspace()
+        await updateS3SyncSettings({
+          ...settings,
+          dirty: false,
+          localWorkspaceVersion: remoteBackup.version,
+          lastAppliedRemoteVersion: remoteBackup.version,
+          conflictRemoteVersion: undefined,
+          lastSyncedAt: new Date().toISOString(),
+          lastError: undefined,
+        })
+        showToast('自动同步成功：远程已覆盖本地')
+        return
+      }
+
+      if (settings.localWorkspaceVersion > remoteBackup.version) {
+        const currentWorkspace = await loadState()
+        setS3Operation('push')
+        const backup = await uploadWorkspaceSnapshot(settings.config, currentWorkspace)
+        await updateS3SyncSettings({
+          ...settings,
+          dirty: false,
+          localWorkspaceVersion: backup.version,
+          lastUploadedVersion: backup.version,
+          conflictRemoteVersion: undefined,
+          lastSyncedAt: new Date().toISOString(),
+          lastError: undefined,
+        })
+        showToast('自动同步成功：本地已覆盖远程')
+        return
+      }
+
+      await updateS3SyncSettings({
+        ...settings,
+        dirty: false,
+        conflictRemoteVersion: undefined,
+        lastSyncedAt: new Date().toISOString(),
+        lastError: undefined,
+      })
+    } catch (error) {
+      await updateS3SyncSettings({
+        ...settings,
+        lastError: error instanceof Error ? error.message : '自动同步失败',
       })
     } finally {
       isS3SyncingRef.current = false
@@ -401,6 +503,20 @@ function App() {
 
     return unsubscribe
   }, [markS3Dirty, reloadWorkspace])
+
+  useEffect(() => {
+    if (!s3SyncSettings.enabled || !isCompleteS3Config(s3SyncSettings.config)) {
+      return
+    }
+
+    const timer = window.setInterval(() => {
+      void performAutoS3Sync()
+    }, S3_AUTO_SYNC_INTERVAL_MS)
+
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [performAutoS3Sync, s3SyncSettings.config, s3SyncSettings.enabled])
 
   useEffect(() => {
     const refreshTabs = async () => {
@@ -1132,7 +1248,7 @@ function App() {
     }
   }
 
-  const handleSaveS3SyncSettings = async (config: S3SyncConfig) => {
+  const handleSaveS3SyncSettings = async (config: S3SyncConfig, enabled: boolean) => {
     try {
       const granted = await requestS3HostPermission(config)
       if (!granted) {
@@ -1142,7 +1258,7 @@ function App() {
       await testS3Config(config)
       await updateS3SyncSettings({
         ...s3SyncSettings,
-        enabled: false,
+        enabled,
         config,
         conflictRemoteVersion: undefined,
         lastError: undefined,
@@ -2410,7 +2526,7 @@ type WorkspaceDialogModalProps = {
   onDeleteBookmark: (groupId: string, bookmarkId: string) => void
   onDeleteGroup: (groupId: string) => void
   onDeleteSpace: (spaceId: string) => void
-  onSaveS3SyncSettings: (config: S3SyncConfig) => Promise<void>
+  onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
   onRenameSpace: (spaceId: string, name: string) => void
   onUpdateBookmark: (groupId: string, bookmarkId: string, draft: BookmarkDraft) => void
   s3SyncSettings: S3SyncSettings
@@ -2611,9 +2727,10 @@ function S3SyncSettingsPanel({
   isBusy: boolean
   settings: S3SyncSettings
   onCancel: () => void
-  onSave: (config: S3SyncConfig) => Promise<void>
+  onSave: (config: S3SyncConfig, enabled: boolean) => Promise<void>
 }) {
   const [config, setConfig] = useState(settings.config)
+  const [enabled, setEnabled] = useState(settings.enabled)
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -2627,7 +2744,7 @@ function S3SyncSettingsPanel({
         event.preventDefault()
         setIsSubmitting(true)
         setError(null)
-        onSave(config)
+        onSave(config, enabled)
           .then(onCancel)
           .catch((submitError: unknown) => {
             setError(submitError instanceof Error ? submitError.message : '保存失败')
@@ -2677,8 +2794,22 @@ function S3SyncSettingsPanel({
         </div>
       </div>
 
+      <label className="mt-3 flex items-center justify-between gap-3 rounded-md bg-[var(--surface-muted)] px-2.5 py-2">
+        <span className="text-[13px] font-medium text-[var(--text-strong)]">自动同步</span>
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(event) => setEnabled(event.currentTarget.checked)}
+          className="h-4 w-4 accent-[var(--accent)]"
+        />
+      </label>
+
       <div className="mt-3 rounded-md bg-[var(--surface-muted)] px-2.5 py-2 text-[12px] leading-5 text-[var(--muted)]">
         <div className="font-medium text-[var(--text-strong)]">{describeS3SyncStatus(settings)}</div>
+        {settings.enabled ? <div>自动同步已开启，每 60 秒检查一次。</div> : null}
+        {settings.enabled && settings.conflictRemoteVersion && !settings.localWorkspaceVersion ? (
+          <div>请先手动选择一次本地覆盖远程或远程覆盖本地。</div>
+        ) : null}
         {settings.dirty ? <div>有本机改动等待上传。</div> : null}
         {settings.lastError ? <div className="text-red-700">{settings.lastError}</div> : null}
         {error ? <div className="text-red-700">{error}</div> : null}

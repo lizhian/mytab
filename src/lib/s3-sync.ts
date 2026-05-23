@@ -20,6 +20,7 @@ export type S3SyncSettings = {
   enabled: boolean
   config: S3SyncConfig
   dirty: boolean
+  localWorkspaceVersion?: number
   lastAppliedRemoteVersion?: number
   lastUploadedVersion?: number
   conflictRemoteVersion?: number
@@ -147,6 +148,10 @@ export function describeS3SyncStatus(settings: S3SyncSettings) {
     return 'S3 未配置'
   }
 
+  if (settings.enabled && settings.conflictRemoteVersion && !settings.localWorkspaceVersion) {
+    return '等待首次手动同步'
+  }
+
   if (settings.lastError) {
     return '同步失败'
   }
@@ -157,6 +162,10 @@ export function describeS3SyncStatus(settings: S3SyncSettings) {
 
   if (settings.lastBackedUpAt) {
     return `最近备份 ${formatStatusTime(new Date(settings.lastBackedUpAt))}`
+  }
+
+  if (settings.enabled) {
+    return '自动同步已开启'
   }
 
   return 'S3 已配置'
@@ -378,6 +387,8 @@ function parseS3SyncSettings(input: unknown): S3SyncSettings {
     enabled: input.enabled === true,
     config: parseS3SyncConfig(input.config),
     dirty: input.dirty === true,
+    localWorkspaceVersion:
+      typeof input.localWorkspaceVersion === 'number' ? input.localWorkspaceVersion : undefined,
     lastAppliedRemoteVersion:
       typeof input.lastAppliedRemoteVersion === 'number' ? input.lastAppliedRemoteVersion : undefined,
     lastUploadedVersion:
@@ -395,6 +406,7 @@ function normalizeS3SyncSettings(settings: S3SyncSettings): S3SyncSettings {
     enabled: settings.enabled,
     config: parseS3SyncConfig(settings.config),
     dirty: settings.dirty,
+    localWorkspaceVersion: settings.localWorkspaceVersion,
     lastAppliedRemoteVersion: settings.lastAppliedRemoteVersion,
     lastUploadedVersion: settings.lastUploadedVersion,
     conflictRemoteVersion: settings.conflictRemoteVersion,

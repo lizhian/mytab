@@ -40,13 +40,18 @@ _Avoid_: Root bookmark folder, mytab folder
 A portable **Workspace backup** stored outside the browser so another device can import the same workspace state.
 _Avoid_: S3 source of truth, remote database
 
+**Workspace version**:
+A timestamp that marks the latest known change to the local **Sync root** contents.
+_Avoid_: App version, schema version
+
 ## Relationships
 
 - A **Sync root** contains zero or more **Spaces**.
 - A browser bookmark folder placed directly inside the **Sync root** becomes a **Space**.
 - The **Sync root** is the source of truth for synced **Spaces**, **Groups**, and **Saved tabs**.
 - A **Remote workspace snapshot** mirrors a **Workspace backup** without replacing the **Sync root** as the source of truth.
-- A **Remote workspace snapshot** is refreshed only when the user runs a manual sync or backup action.
+- A **Remote workspace snapshot** is refreshed when the user runs a manual sync or backup action, or when automatic sync chooses the local **Sync root** as newer.
+- A **Workspace version** is compared with a **Remote workspace snapshot** version to choose whether automatic sync applies remote changes or uploads local changes.
 - A **Space** contains zero or more **Groups**.
 - A **Group** contains zero or more **Saved tabs**.
 - A **Space**, **Group**, or **Saved tab** synced from browser bookmarks keeps the identity of its source bookmark node.
