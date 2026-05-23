@@ -52,6 +52,16 @@ const getCurrentTabId = async (): Promise<number | undefined> =>
     chrome.tabs.getCurrent((tab) => resolve(tab?.id))
   })
 
+const getCurrentTab = async (): Promise<chrome.tabs.Tab | undefined> =>
+  new Promise((resolve) => {
+    if (!hasChromeTabs()) {
+      resolve(undefined)
+      return
+    }
+
+    chrome.tabs.getCurrent((tab) => resolve(tab))
+  })
+
 const moveChromeTab = async (tabId: number, index: number): Promise<void> =>
   new Promise((resolve, reject) => {
     chrome.tabs.move(tabId, { index }, () => {
@@ -78,6 +88,8 @@ const toBrowserTab = (tab: chrome.tabs.Tab): BrowserTab => ({
   pinned: Boolean(tab.pinned),
   favIconUrl: tab.favIconUrl,
 })
+
+const isNamedMytab = (tab: chrome.tabs.Tab) => tab.title?.trim().toLowerCase() === 'mytab'
 
 const getDomainSortKey = (url: string): DomainSortKey => {
   try {
@@ -189,6 +201,30 @@ export async function getOpenTabs(): Promise<BrowserTab[]> {
     .filter((tab) => isCollectableTab(tab, currentTabId, extensionBase))
     .sort((left, right) => left.index - right.index)
     .map(toBrowserTab)
+}
+
+export async function closeOtherMytabPages(): Promise<void> {
+  if (!hasChromeTabs()) {
+    return
+  }
+
+  const currentTab = await getCurrentTab()
+  if (typeof currentTab?.id !== 'number' || !isNamedMytab(currentTab)) {
+    return
+  }
+
+  try {
+    const tabs = await queryTabs()
+    const duplicateTabIds = tabs
+      .filter((tab) => typeof tab.id === 'number' && tab.id !== currentTab.id && isNamedMytab(tab))
+      .map((tab) => tab.id as number)
+
+    if (duplicateTabIds.length > 0) {
+      await chrome.tabs.remove(duplicateTabIds)
+    }
+  } catch {
+    return
+  }
 }
 
 export async function organizeOpenTabsByDomain(): Promise<BrowserTab[]> {

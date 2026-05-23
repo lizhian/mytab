@@ -24,6 +24,10 @@ _Avoid_: Saved tab, bookmark
 A **Browser tab** pinned in the browser window because the user expects it to stay in the session.
 _Avoid_: Fixed tab, pinned saved tab
 
+**Mytab page**:
+The browser tab that shows Mytab's own workspace entrypoint.
+_Avoid_: Browser tab, Saved tab
+
 **Content stage**:
 The center column where the active **Space**, its **Groups**, and **Saved tabs** are arranged.
 _Avoid_: Main panel, board
@@ -68,7 +72,8 @@ _Avoid_: App version, schema version
 - Deleting a **Saved tab** removes only the stored shortcut and does not close any **Browser tab**.
 - Organizing **Browser tabs** reorders the collectable **Browser tabs** in the current browser window by domain and does not create, remove, or change any **Saved tabs**.
 - **Browser tabs** are organized first by base domain, then by second- and third-level domains; deeper domains are grouped by their nearest third-level domain.
-- Mytab's own new-tab page is not a collectable **Browser tab** and keeps its browser position when **Browser tabs** are organized.
+- A **Mytab page** is not a collectable **Browser tab** and keeps its browser position when **Browser tabs** are organized.
+- Opening a duplicate **Mytab page** in a browser window keeps the current **Mytab page** and closes other **Mytab pages** in that window.
 - A **Space** can be reordered within the workspace.
 - The **Content stage** shows exactly one active **Space** at a time.
 - Importing a **Workspace backup** replaces all current **Spaces** with the backup contents.
