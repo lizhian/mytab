@@ -76,19 +76,19 @@ a {
   }
 
   .drag-preview-float {
-    animation: drag-preview-float 180ms cubic-bezier(0.2, 0.9, 0.2, 1) both;
+    animation: drag-preview-float 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
     transform-origin: center;
     will-change: transform, opacity;
   }
 
   .drag-slot-snap {
-    animation: drag-slot-snap 220ms cubic-bezier(0.18, 1.25, 0.32, 1) both;
+    animation: drag-slot-snap 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
     transform-origin: center;
     will-change: transform, opacity;
   }
 
   .drag-target-snap {
-    animation: drag-target-snap 180ms cubic-bezier(0.18, 1.18, 0.32, 1) both;
+    animation: drag-target-snap 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
     transform-origin: center;
     will-change: transform;
   }
@@ -97,29 +97,19 @@ a {
 @keyframes drag-preview-float {
   0% {
     opacity: 0.82;
-    transform: scale(0.97) translateY(2px);
-  }
-
-  64% {
-    opacity: 1;
-    transform: scale(1.018) translateY(-2px);
+    transform: scale(0.982) translateY(2px);
   }
 
   100% {
     opacity: 1;
-    transform: scale(1.01) translateY(-1px);
+    transform: scale(1.008) translateY(-1px);
   }
 }
 
 @keyframes drag-slot-snap {
   0% {
     opacity: 0;
-    transform: scale(0.92);
-  }
-
-  62% {
-    opacity: 1;
-    transform: scale(1.035);
+    transform: scale(0.985);
   }
 
   100% {
@@ -130,10 +120,6 @@ a {
 
 @keyframes drag-target-snap {
   0% {
-    transform: scale(1);
-  }
-
-  58% {
     transform: scale(0.985);
   }
 

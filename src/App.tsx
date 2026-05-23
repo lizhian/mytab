@@ -4,6 +4,9 @@ import {
   PointerSensor,
   closestCenter,
   defaultDropAnimationSideEffects,
+  pointerWithin,
+  type ClientRect,
+  type CollisionDetection,
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
@@ -135,11 +138,10 @@ type GroupDropTarget = {
 const S3_AUTO_SYNC_INTERVAL_MS = 60_000
 
 const dragDropAnimation: DropAnimation = {
-  duration: 260,
-  easing: 'cubic-bezier(0.2, 0.9, 0.2, 1)',
+  duration: 190,
+  easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
   keyframes: ({ transform }) => [
     { transform: toDragTransform(transform.initial) },
-    { transform: toDragTransform({ ...transform.final, x: transform.final.x * 1.025, y: transform.final.y * 1.025, scaleX: 0.985, scaleY: 0.985 }) },
     { transform: toDragTransform(transform.final) },
   ],
   sideEffects: defaultDropAnimationSideEffects({
@@ -149,6 +151,33 @@ const dragDropAnimation: DropAnimation = {
       },
     },
   }),
+}
+
+const dragCollisionDetection: CollisionDetection = (args) => {
+  const activeType = args.active.data.current?.type
+  const droppableContainers = args.droppableContainers.filter((container) =>
+    isAllowedDropTarget(activeType, container.data.current?.type),
+  )
+  const collisionArgs = { ...args, droppableContainers }
+  const pointerCollisions = pointerWithin(collisionArgs)
+
+  return pointerCollisions.length > 0 ? pointerCollisions : closestCenter(collisionArgs)
+}
+
+function isAllowedDropTarget(activeType: unknown, targetType: unknown) {
+  if (activeType === 'space') {
+    return targetType === 'space-target'
+  }
+
+  if (activeType === 'group') {
+    return targetType === 'group-order-target'
+  }
+
+  if (activeType === 'browser-tab' || activeType === 'saved-tab') {
+    return targetType === 'bookmark-target' || targetType === 'group-target'
+  }
+
+  return false
 }
 
 function App() {
@@ -599,14 +628,14 @@ function App() {
       return
     }
 
-	  if (data?.type === 'space') {
-	    setActiveDragItem({
-	      type: 'space',
-	      space: data.space as Space,
-	      index: Number(data.index),
-	    })
-	    return
-	  }
+    if (data?.type === 'space') {
+      setActiveDragItem({
+        type: 'space',
+        space: data.space as Space,
+        index: Number(data.index),
+      })
+      return
+    }
 
     if (data?.type === 'group') {
       setActiveDragItem({
@@ -618,7 +647,7 @@ function App() {
       return
     }
 
-	  if (data?.type === 'saved-tab') {
+    if (data?.type === 'saved-tab') {
       setActiveDragItem({
         type: 'saved-tab',
         bookmark: data.bookmark as Bookmark,
@@ -642,7 +671,7 @@ function App() {
       return
     }
 
-    setDragTarget(resolveDropTarget(activeSpace, event.over?.data.current))
+    setDragTarget(resolveDropTarget(activeSpace, event.over?.data.current, event.over?.rect, getActiveDragRect(event)))
   }
 
   const onDragEnd = async (event: DragEndEvent) => {
@@ -653,7 +682,12 @@ function App() {
     }
 
     if (activeDragItem.type === 'space') {
-      const target = resolveSpaceDropTarget(workspace, event.over?.data.current)
+      const target = resolveSpaceDropTarget(
+        workspace,
+        event.over?.data.current,
+        event.over?.rect,
+        getActiveDragRect(event),
+      )
 
       if (target) {
         if (hasBookmarkSync()) {
@@ -687,7 +721,12 @@ function App() {
     }
 
     if (activeDragItem.type === 'group') {
-      const target = resolveGroupDropTarget(activeSpace, event.over?.data.current)
+      const target = resolveGroupDropTarget(
+        activeSpace,
+        event.over?.data.current,
+        event.over?.rect,
+        getActiveDragRect(event),
+      )
 
       if (target) {
         if (hasBookmarkSync()) {
@@ -714,7 +753,7 @@ function App() {
       return
     }
 
-    const target = resolveDropTarget(activeSpace, event.over?.data.current)
+    const target = resolveDropTarget(activeSpace, event.over?.data.current, event.over?.rect, getActiveDragRect(event))
 
     if (target) {
       if (activeDragItem.type === 'browser-tab') {
@@ -723,6 +762,7 @@ function App() {
         try {
           if (hasBookmarkSync()) {
             await addBookmarkToGroup(target.groupId, bookmark, target.index)
+            await saveState(expandGroupInWorkspace(workspace, activeSpace.id, target.groupId))
             await reloadWorkspace()
           } else {
             const nextState = insertBookmark(workspace, activeSpace.id, target.groupId, target.index, bookmark)
@@ -730,6 +770,7 @@ function App() {
           }
 
           await removeBrowserTab(activeDragItem.tab.id)
+          showToast(`已收纳到「${getGroupName(activeSpace, target.groupId)}」`)
         } finally {
           const tabs = await getOpenTabs()
           setBrowserTabs(tabs)
@@ -740,9 +781,15 @@ function App() {
 
           if (activeDragItem.groupId !== target.groupId || insertionIndex !== activeDragItem.index) {
             await moveBookmarkNode(activeDragItem.bookmark.id, target.groupId, insertionIndex)
+            await saveState(expandGroupInWorkspace(workspace, activeSpace.id, target.groupId))
             await reloadWorkspace()
+            showToast(`已移动到「${getGroupName(activeSpace, target.groupId)}」`)
           }
         } else {
+          const moved =
+            activeDragItem.groupId !== target.groupId ||
+            Math.max(0, getAdjustedDropIndex(activeDragItem, target)) !== activeDragItem.index
+
           setWorkspace((current) => {
             if (!current) {
               return current
@@ -750,6 +797,10 @@ function App() {
 
             return moveSavedTab(current, activeSpace.id, activeDragItem, target)
           })
+
+          if (moved) {
+            showToast(`已移动到「${getGroupName(activeSpace, target.groupId)}」`)
+          }
         }
       }
     }
@@ -1306,8 +1357,9 @@ function App() {
 
   return (
     <DndContext
+      autoScroll={{ enabled: false, layoutShiftCompensation: false }}
       sensors={sensors}
-      collisionDetection={closestCenter}
+      collisionDetection={dragCollisionDetection}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDragEnd={onDragEnd}
@@ -1605,7 +1657,13 @@ function SpaceCard({
     },
   })
 
-  const { attributes, listeners, setNodeRef: setDraggableNodeRef, transform, isDragging } = useDraggable({
+  const {
+    attributes,
+    listeners,
+    setNodeRef: setDraggableNodeRef,
+    transform,
+    isDragging,
+  } = useDraggable({
     id: `space-drag:${space.id}`,
     data: {
       type: 'space',
@@ -1616,7 +1674,7 @@ function SpaceCard({
 
   const style = transform
     ? {
-        transform: `translate3d(${transform.x}px, ${transform.y}px, 0)`,
+        transform: isDragging ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
       }
     : undefined
 
@@ -1644,7 +1702,7 @@ function SpaceCard({
         {...listeners}
         {...attributes}
         className={clsx(
-          'flex w-[calc(100%-2rem)] cursor-grab touch-manipulation items-center rounded-md px-2.5 py-2 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+          'flex w-[calc(100%-2rem)] cursor-grab touch-manipulation items-center rounded-md px-2.5 py-2 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
           isActive
             ? 'text-[var(--text-strong)]'
             : 'text-[var(--muted)] [@media(hover:hover)]:hover:text-[var(--text-strong)]',
@@ -1904,7 +1962,14 @@ function GroupSection({
     },
   })
 
-  const { listeners, setNodeRef: setGroupDragNodeRef, transform, isDragging } = useDraggable({
+  const {
+    attributes,
+    listeners,
+    setActivatorNodeRef,
+    setNodeRef: setGroupDragNodeRef,
+    transform,
+    isDragging,
+  } = useDraggable({
     id: `group-drag:${group.id}`,
     data: {
       type: 'group',
@@ -1921,13 +1986,17 @@ function GroupSection({
       index,
     },
   })
-
   const previewItems = buildPreviewItems(group, activeDragItem, dragTarget)
+  const isCollectingIntoGroup =
+    activeDragItem?.type === 'browser-tab' && dragTarget?.groupId === group.id
+  const isMovingSavedTabIntoGroup =
+    activeDragItem?.type === 'saved-tab' && dragTarget?.groupId === group.id
+  const isReceivingSavedTab = isCollectingIntoGroup || isMovingSavedTabIntoGroup
   const targetSpaces = spaces.filter((space) => space.id !== activeSpaceId)
 
   const style = transform
     ? {
-        transform: `translate3d(${transform.x}px, ${transform.y}px, 0)`,
+        transform: isDragging ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
       }
     : undefined
 
@@ -1943,16 +2012,26 @@ function GroupSection({
       className={clsx(
         'group/group-section border-b border-black/6 pb-4 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] last:border-b-0',
         isGroupOver ? 'drag-target-snap bg-[var(--surface-muted)]/55 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)]' : '',
+        isReceivingSavedTab ? 'bg-[var(--accent-soft)]/45 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.14)]' : '',
         isDragging ? 'opacity-35' : '',
       )}
     >
       <div
-        className="flex min-h-8 cursor-grab touch-manipulation items-center justify-between gap-2 rounded-md px-1 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)]"
+        className="flex min-h-8 cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-md px-1 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)]"
         onClick={onToggle}
-        {...listeners}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <GripVertical className="size-3.5 shrink-0 text-[var(--muted)] opacity-55" />
+          <button
+            ref={setActivatorNodeRef}
+            type="button"
+            aria-label={`拖动 ${group.name}`}
+            onClick={(event) => event.stopPropagation()}
+            {...listeners}
+            {...attributes}
+            className="inline-flex size-6 shrink-0 cursor-grab touch-manipulation items-center justify-center rounded-md text-[var(--muted)] opacity-55 transition-[opacity,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing active:scale-[0.95] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover/group-section:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+          >
+            <GripVertical className="size-3.5" />
+          </button>
           <ChevronDown
             className={clsx(
               'size-4 text-[var(--muted)] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]',
@@ -2000,7 +2079,7 @@ function GroupSection({
             ref={setNodeRef}
             className={clsx(
               'rounded-md p-1 transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
-              isOver ? 'bg-[var(--panel)] shadow-[inset_0_0_0_1px_rgba(39,118,84,0.14)]' : '',
+              isOver || isReceivingSavedTab ? 'bg-[var(--panel)] shadow-[inset_0_0_0_1px_rgba(39,118,84,0.14)]' : '',
             )}
           >
             {previewItems.length === 0 ? (
@@ -2352,7 +2431,12 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
     },
   })
 
-  const { attributes, listeners, setNodeRef: setDraggableNodeRef, transform, isDragging } = useDraggable({
+  const {
+    listeners,
+    setNodeRef: setDraggableNodeRef,
+    transform,
+    isDragging,
+  } = useDraggable({
     id: `saved-tab:${bookmark.id}`,
     data: {
       type: 'saved-tab',
@@ -2364,7 +2448,7 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
 
   const style = transform
     ? {
-        transform: `translate3d(${transform.x}px, ${transform.y}px, 0)`,
+        transform: isDragging ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
       }
     : undefined
 
@@ -2428,17 +2512,17 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
       ref={setNodeRef}
       style={style}
       className={clsx(
-        'group relative transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
+        'group relative cursor-grab touch-manipulation transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing',
         isOver ? 'drag-target-snap opacity-85' : '',
         isDragging ? 'opacity-35' : '',
       )}
       {...listeners}
-      {...attributes}
     >
       <a
         href={bookmark.url}
         title={bookmark.name}
-        className="flex min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 pr-8 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/5 transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
+        draggable={false}
+        className="flex min-h-[46px] items-center gap-2 rounded-md bg-white py-1.5 pl-2 pr-8 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/5 transition-[background-color,box-shadow,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
       >
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
         <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
@@ -2495,8 +2579,8 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
 
 function PreviewBookmarkCard({ bookmark }: { bookmark: Group['items'][number] }) {
   return (
-    <div className="drag-slot-snap min-h-[46px] rounded-md border border-dashed border-[var(--accent)]/35 bg-[var(--accent-soft)] p-1 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)] transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]">
-      <div className="flex h-full items-center gap-2 rounded-[5px] bg-white/72 px-2 text-left">
+    <div className="drag-slot-snap min-h-[46px] rounded-md bg-[var(--accent-soft)] p-1 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22),0_8px_18px_rgba(39,118,84,0.10)] transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]">
+      <div className="flex h-full items-center gap-2 rounded-[5px] bg-white/78 px-2 text-left shadow-[inset_0_0_0_1px_rgba(39,118,84,0.10)]">
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
         <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
           {bookmark.name}
@@ -3046,21 +3130,22 @@ function buildPreviewItems(
     return group.items
   }
 
-  const nextItems =
-    group.id === activeDragItem.groupId
-      ? group.items.filter((item) => item.id !== activeDragItem.bookmark.id)
-      : group.items
-
   if (dragTarget.groupId !== group.id) {
-    return nextItems
+    return group.items
   }
 
-  return insertPreviewItem(nextItems, activeDragItem.bookmark, getAdjustedDropIndex(activeDragItem, dragTarget))
+  if (group.id !== activeDragItem.groupId) {
+    return insertPreviewItem(group.items, activeDragItem.bookmark, dragTarget.index)
+  }
+
+  return movePreviewItem(group.items, activeDragItem.bookmark.id, getAdjustedDropIndex(activeDragItem, dragTarget))
 }
 
 function resolveSpaceDropTarget(
   workspace: WorkspaceState,
   data: Record<string, unknown> | undefined,
+  targetRect?: ClientRect,
+  activeRect?: ClientRect | null,
 ): SpaceDropTarget | null {
   if (!data) {
     return null
@@ -3071,14 +3156,18 @@ function resolveSpaceDropTarget(
   }
 
   const index = Number(data.index)
+  const dropIndex = getDirectionalDropIndex(index, targetRect, activeRect, 'vertical')
+
   return {
-    index: Math.max(0, Math.min(index, workspace.spaces.length - 1)),
+    index: Math.max(0, Math.min(dropIndex, workspace.spaces.length)),
   }
 }
 
 function resolveGroupDropTarget(
   activeSpace: Space,
   data: Record<string, unknown> | undefined,
+  targetRect?: ClientRect,
+  activeRect?: ClientRect | null,
 ): GroupDropTarget | null {
   if (!data) {
     return null
@@ -3089,23 +3178,29 @@ function resolveGroupDropTarget(
   }
 
   const index = data.type === 'bookmark-target' ? Number(data.groupIndex) : Number(data.index)
+  const dropIndex = getDirectionalDropIndex(index, targetRect, activeRect, 'vertical')
+
   return {
-    index: Math.max(0, Math.min(index, activeSpace.groups.length - 1)),
+    index: Math.max(0, Math.min(dropIndex, activeSpace.groups.length)),
   }
 }
 
 function resolveDropTarget(
   activeSpace: Space,
   data: Record<string, unknown> | undefined,
+  targetRect?: ClientRect,
+  activeRect?: ClientRect | null,
 ): DropTarget | null {
   if (!data) {
     return null
   }
 
   if (data.type === 'bookmark-target') {
+    const targetIndex = Number(data.index)
+
     return {
       groupId: String(data.groupId),
-      index: Number(data.index),
+      index: getDirectionalDropIndex(targetIndex, targetRect, activeRect, 'grid'),
     }
   }
 
@@ -3120,6 +3215,32 @@ function resolveDropTarget(
   }
 
   return null
+}
+
+function getActiveDragRect(event: DragOverEvent | DragEndEvent) {
+  return event.active.rect.current.translated ?? event.active.rect.current.initial
+}
+
+function getDirectionalDropIndex(
+  index: number,
+  targetRect: ClientRect | undefined,
+  activeRect: ClientRect | null | undefined,
+  layout: 'grid' | 'vertical',
+) {
+  if (!Number.isFinite(index) || !targetRect || !activeRect) {
+    return index
+  }
+
+  const activeCenterX = activeRect.left + activeRect.width / 2
+  const activeCenterY = activeRect.top + activeRect.height / 2
+  const targetCenterX = targetRect.left + targetRect.width / 2
+  const targetCenterY = targetRect.top + targetRect.height / 2
+
+  if (layout === 'grid' && Math.abs(activeCenterX - targetCenterX) > targetRect.width * 0.18) {
+    return activeCenterX > targetCenterX ? index + 1 : index
+  }
+
+  return activeCenterY > targetCenterY ? index + 1 : index
 }
 
 function getAdjustedDropIndex(activeDragItem: ActiveDragItem, target: DropTarget) {
@@ -3224,6 +3345,22 @@ function moveSavedTab(
         }),
       }
     }),
+  }
+}
+
+function expandGroupInWorkspace(workspace: WorkspaceState, spaceId: string, groupId: string) {
+  return {
+    ...workspace,
+    spaces: workspace.spaces.map((space) =>
+      space.id === spaceId
+        ? {
+            ...space,
+            groups: space.groups.map((group) =>
+              group.id === groupId ? { ...group, collapsed: false } : group,
+            ),
+          }
+        : space,
+    ),
   }
 }
 
@@ -3338,10 +3475,27 @@ function insertPreviewItem(items: Group['items'], bookmark: Bookmark, index: num
   return nextItems
 }
 
+function movePreviewItem(items: Group['items'], bookmarkId: string, index: number) {
+  const sourceIndex = items.findIndex((item) => item.id === bookmarkId)
+  if (sourceIndex === -1) {
+    return items
+  }
+
+  const nextItems = [...items]
+  const [item] = nextItems.splice(sourceIndex, 1)
+  nextItems.splice(Math.max(0, Math.min(index, nextItems.length)), 0, item)
+
+  return nextItems
+}
+
 function getOriginalBookmarkIndex(group: Group, bookmark: Bookmark) {
   const index = group.items.findIndex((item) => item.id === bookmark.id)
 
   return index === -1 ? group.items.length : index
+}
+
+function getGroupName(space: Space, groupId: string) {
+  return space.groups.find((group) => group.id === groupId)?.name ?? '分组'
 }
 
 function countBookmarks(space: Space) {
