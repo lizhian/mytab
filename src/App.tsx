@@ -185,6 +185,11 @@ function App() {
   const [browserTabs, setBrowserTabs] = useState<BrowserTab[]>([])
   const [activeDragItem, setActiveDragItem] = useState<ActiveDragItem | null>(null)
   const [dragTarget, setDragTarget] = useState<DropTarget | null>(null)
+  const [groupDragTarget, setGroupDragTarget] = useState<GroupDropTarget | null>(null)
+  const [spaceDragTarget, setSpaceDragTarget] = useState<SpaceDropTarget | null>(null)
+  const dragTargetRef = useRef<DropTarget | null>(null)
+  const groupDragTargetRef = useRef<GroupDropTarget | null>(null)
+  const spaceDragTargetRef = useRef<SpaceDropTarget | null>(null)
   const [spaceMenuOpenId, setSpaceMenuOpenId] = useState<string | null>(null)
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialog | null>(null)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
@@ -620,6 +625,13 @@ function App() {
   const onDragStart = (event: DragStartEvent) => {
     const data = event.active.data.current
 
+    setDragTarget(null)
+    dragTargetRef.current = null
+    setGroupDragTarget(null)
+    groupDragTargetRef.current = null
+    setSpaceDragTarget(null)
+    spaceDragTargetRef.current = null
+
     if (data?.type === 'browser-tab') {
       setActiveDragItem({
         type: 'browser-tab',
@@ -643,7 +655,6 @@ function App() {
         group: data.group as Group,
         index: Number(data.index),
       })
-      setDragTarget(null)
       return
     }
 
@@ -661,29 +672,101 @@ function App() {
   }
 
   const onDragOver = (event: DragOverEvent) => {
-    if (!activeDragItem) {
+    if (!workspace || !activeDragItem) {
       setDragTarget(null)
+      dragTargetRef.current = null
+      setGroupDragTarget(null)
+      groupDragTargetRef.current = null
+      setSpaceDragTarget(null)
+      spaceDragTargetRef.current = null
       return
     }
 
-    if (activeDragItem.type === 'space' || activeDragItem.type === 'group' || !activeSpace) {
+    if (activeDragItem.type === 'space') {
       setDragTarget(null)
+      dragTargetRef.current = null
+      setGroupDragTarget(null)
+      groupDragTargetRef.current = null
+      
+      const target = resolveSpaceDropTarget(
+        workspace,
+        event.over?.data.current,
+        event.over?.rect,
+        getActiveDragRect(event),
+      )
+      
+      const hasChanged = target?.index !== spaceDragTargetRef.current?.index
+      if (hasChanged) {
+        spaceDragTargetRef.current = target
+        setSpaceDragTarget(target)
+      }
       return
     }
 
-    setDragTarget(resolveDropTarget(activeSpace, event.over?.data.current, event.over?.rect, getActiveDragRect(event)))
+    if (activeDragItem.type === 'group') {
+      setDragTarget(null)
+      dragTargetRef.current = null
+      setSpaceDragTarget(null)
+      spaceDragTargetRef.current = null
+      
+      if (!activeSpace) {
+        setGroupDragTarget(null)
+        groupDragTargetRef.current = null
+        return
+      }
+      
+      const target = resolveGroupDropTarget(
+        activeSpace,
+        event.over?.data.current,
+        event.over?.rect,
+        getActiveDragRect(event),
+      )
+      
+      const hasChanged = target?.index !== groupDragTargetRef.current?.index
+      if (hasChanged) {
+        groupDragTargetRef.current = target
+        setGroupDragTarget(target)
+      }
+      return
+    }
+
+    setSpaceDragTarget(null)
+    spaceDragTargetRef.current = null
+    setGroupDragTarget(null)
+    groupDragTargetRef.current = null
+    
+    if (!activeSpace) {
+      setDragTarget(null)
+      dragTargetRef.current = null
+      return
+    }
+
+    const target = resolveDropTarget(activeSpace, event.over?.data.current, event.over?.rect, getActiveDragRect(event))
+    const hasChanged = 
+      target?.groupId !== dragTargetRef.current?.groupId || 
+      target?.index !== dragTargetRef.current?.index
+      
+    if (hasChanged) {
+      dragTargetRef.current = target
+      setDragTarget(target)
+    }
   }
 
   const onDragEnd = async (event: DragEndEvent) => {
     if (!workspace || !activeDragItem) {
       setActiveDragItem(null)
       setDragTarget(null)
+      dragTargetRef.current = null
+      setGroupDragTarget(null)
+      groupDragTargetRef.current = null
+      setSpaceDragTarget(null)
+      spaceDragTargetRef.current = null
       return
     }
 
     if (activeDragItem.type === 'space') {
       const target = resolveSpaceDropTarget(
-        workspace,
+        workspace!,
         event.over?.data.current,
         event.over?.rect,
         getActiveDragRect(event),
@@ -711,12 +794,22 @@ function App() {
 
       setActiveDragItem(null)
       setDragTarget(null)
+      dragTargetRef.current = null
+      setGroupDragTarget(null)
+      groupDragTargetRef.current = null
+      setSpaceDragTarget(null)
+      spaceDragTargetRef.current = null
       return
     }
 
     if (!activeSpace) {
       setActiveDragItem(null)
       setDragTarget(null)
+      dragTargetRef.current = null
+      setGroupDragTarget(null)
+      groupDragTargetRef.current = null
+      setSpaceDragTarget(null)
+      spaceDragTargetRef.current = null
       return
     }
 
@@ -750,6 +843,11 @@ function App() {
 
       setActiveDragItem(null)
       setDragTarget(null)
+      dragTargetRef.current = null
+      setGroupDragTarget(null)
+      groupDragTargetRef.current = null
+      setSpaceDragTarget(null)
+      spaceDragTargetRef.current = null
       return
     }
 
@@ -807,11 +905,21 @@ function App() {
 
     setActiveDragItem(null)
     setDragTarget(null)
+    dragTargetRef.current = null
+    setGroupDragTarget(null)
+    groupDragTargetRef.current = null
+    setSpaceDragTarget(null)
+    spaceDragTargetRef.current = null
   }
 
   const onDragCancel = () => {
     setActiveDragItem(null)
     setDragTarget(null)
+    dragTargetRef.current = null
+    setGroupDragTarget(null)
+    groupDragTargetRef.current = null
+    setSpaceDragTarget(null)
+    spaceDragTargetRef.current = null
   }
 
   const handleAddSpace = async (name: string) => {
@@ -1379,7 +1487,7 @@ function App() {
       ) : null}
 
       <div className="h-screen overflow-hidden bg-[var(--canvas)] text-[var(--text)]">
-        <div className="grid h-screen min-w-[960px] grid-cols-[2fr_9fr_3fr] overflow-hidden">
+        <div className="grid h-screen min-w-[960px] grid-cols-[200px_1fr_260px] overflow-hidden">
           <aside className="flex h-screen min-h-0 flex-col overflow-hidden border-r border-black/6 bg-[var(--sidebar)]">
             <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2.5">
               <h1 className="text-[15px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
@@ -1428,7 +1536,7 @@ function App() {
                 </div>
               ) : null}
               <div className="space-y-1">
-                {workspace.spaces.map((space, index) => (
+                {getSortedSpaces(workspace.spaces, activeDragItem, spaceDragTarget).map((space, index) => (
                   <SpaceCard
                     key={space.id}
                     index={index}
@@ -1499,8 +1607,8 @@ function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-4">
-                    {activeSpace.groups.map((group, index) => (
+                  <div className="space-y-3">
+                    {getSortedGroups(activeSpace.groups, activeDragItem, groupDragTarget).map((group, index) => (
                       <GroupSection
                         key={group.id}
                         activeSpaceId={activeSpace.id}
@@ -1683,6 +1791,18 @@ function SpaceCard({
     setDraggableNodeRef(node)
   }
 
+  if (isDragging) {
+    return (
+      <div
+        ref={setNodeRef}
+        style={style}
+        className="drag-slot-snap drag-placeholder-pulse my-1 rounded-md border border-dashed border-[var(--accent)] px-2 py-1 text-center text-[11px] font-semibold text-[var(--accent)]"
+      >
+        移动空间「{space.name}」
+      </div>
+    )
+  }
+
   return (
     <div
       ref={setNodeRef}
@@ -1693,7 +1813,7 @@ function SpaceCard({
         isActive ? 'bg-[var(--surface)] shadow-[var(--card-shadow)]' : '',
         !isActive ? '[@media(hover:hover)]:hover:bg-white/70' : '',
         isOver ? 'drag-target-snap bg-white/80 shadow-[var(--card-shadow)]' : '',
-        isDragging ? 'opacity-35' : '',
+        isDragging ? 'opacity-20' : '',
       )}
     >
       <button
@@ -2005,22 +2125,34 @@ function GroupSection({
     setGroupDragNodeRef(node)
   }
 
+  if (isDragging) {
+    return (
+      <div
+        ref={setGroupNodeRef}
+        style={style}
+        className="drag-slot-snap drag-placeholder-pulse my-2 rounded-md border border-dashed border-[var(--accent)] p-3 text-center text-[12px] font-semibold text-[var(--accent)]"
+      >
+        移动分组「{group.name}」
+      </div>
+    )
+  }
+
   return (
     <section
       ref={setGroupNodeRef}
       style={style}
       className={clsx(
-        'group/group-section border-b border-black/6 pb-4 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] last:border-b-0',
+        'group/group-section border-b border-black/6 pb-2.5 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] last:border-b-0',
         isGroupOver ? 'drag-target-snap bg-[var(--surface-muted)]/55 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)]' : '',
-        isReceivingSavedTab ? 'bg-[var(--accent-soft)]/45 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.14)]' : '',
-        isDragging ? 'opacity-35' : '',
+        isReceivingSavedTab ? 'bg-[var(--accent-soft)]/50 shadow-[inset_0_0_0_1px_var(--accent)] animate-[pulse_1.5s_infinite_ease-in-out]' : '',
+        isDragging ? 'opacity-20' : '',
       )}
     >
       <div
-        className="flex min-h-8 cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-md px-1 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)]"
+        className="flex min-h-7 cursor-pointer touch-manipulation items-center justify-between gap-1.5 rounded-md px-1 py-0.5 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)]"
         onClick={onToggle}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <button
             ref={setActivatorNodeRef}
             type="button"
@@ -2028,13 +2160,13 @@ function GroupSection({
             onClick={(event) => event.stopPropagation()}
             {...listeners}
             {...attributes}
-            className="inline-flex size-6 shrink-0 cursor-grab touch-manipulation items-center justify-center rounded-md text-[var(--muted)] opacity-55 transition-[opacity,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing active:scale-[0.95] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover/group-section:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+            className="inline-flex size-5 shrink-0 cursor-grab touch-manipulation items-center justify-center rounded-md text-[var(--muted)] opacity-55 transition-[opacity,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing active:scale-[0.95] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover/group-section:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
           >
-            <GripVertical className="size-3.5" />
+            <GripVertical className="size-3" />
           </button>
           <ChevronDown
             className={clsx(
-              'size-4 text-[var(--muted)] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]',
+              'size-3.5 text-[var(--muted)] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]',
               group.collapsed ? '-rotate-90' : 'rotate-0',
             )}
           />
@@ -2048,7 +2180,7 @@ function GroupSection({
               setIsEditingName(false)
             }}
           />
-          <span className="rounded-full bg-[var(--panel)] px-2 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+          <span className="rounded-full bg-[var(--panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted)] [font-variant-numeric:tabular-nums]">
             {group.items.length}
           </span>
         </div>
@@ -2059,10 +2191,10 @@ function GroupSection({
           onPointerDown={(event) => event.stopPropagation()}
         >
           <GroupActionButton ariaLabel={`后台打开 ${group.name}`} disabled={group.items.length === 0} onClick={onOpen}>
-            <ExternalLink className="size-3.5" />
+            <ExternalLink className="size-3" />
           </GroupActionButton>
           <GroupActionButton ariaLabel={`删除 ${group.name}`} onClick={onDelete}>
-            <Trash2 className="size-3.5" />
+            <Trash2 className="size-3" />
           </GroupActionButton>
           <GroupMoveMenu spaces={targetSpaces} groupName={group.name} onMoveToSpace={onMoveToSpace} />
         </div>
@@ -2071,7 +2203,7 @@ function GroupSection({
       <div
         className={clsx(
           'grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]',
-          group.collapsed ? 'grid-rows-[0fr] opacity-60' : 'mt-3 grid-rows-[1fr] opacity-100',
+          group.collapsed ? 'grid-rows-[0fr] opacity-60' : 'mt-2 grid-rows-[1fr] opacity-100',
         )}
       >
         <div className="min-h-0 overflow-hidden">
@@ -2083,11 +2215,11 @@ function GroupSection({
             )}
           >
             {previewItems.length === 0 ? (
-              <div className="flex min-h-[68px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] text-sm text-[var(--muted)]">
+              <div className="flex min-h-[56px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] text-[12px] text-[var(--muted)]">
                 把右侧标签拖到这里
               </div>
             ) : (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-1.5">
                 {previewItems.map((item, index) =>
                   item.id === '__preview__' ? (
                     <PreviewBookmarkCard key={`${group.id}-preview-${index}`} bookmark={item} />
@@ -2345,37 +2477,37 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
       type="button"
       style={style}
       className={clsx(
-        'flex w-full min-h-[46px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow)] transition-[background-color,box-shadow,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 active:scale-[0.95] touch-manipulation',
+        'flex w-full min-h-[34px] items-center gap-2 rounded-md px-2 py-1 text-left transition-[background-color,box-shadow,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 active:scale-[0.97] touch-manipulation',
         isDragging
-          ? 'cursor-grabbing opacity-35 shadow-[var(--card-shadow-strong)]'
-          : 'cursor-grab [@media(hover:hover)]:hover:bg-[var(--surface-muted)]',
+          ? 'cursor-grabbing opacity-20 border border-dashed border-[var(--accent)] bg-transparent shadow-none'
+          : 'cursor-grab bg-white shadow-[var(--card-shadow)] [@media(hover:hover)]:hover:bg-[var(--surface-muted)]',
       )}
       {...listeners}
       {...attributes}
     >
       <SiteIcon src={tab.favIconUrl} label={tab.title} />
-      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
         {tab.title}
       </div>
-      {tab.pinned ? <Pin className="size-3.5 shrink-0 text-[var(--muted)]" aria-label="固定标签" /> : null}
+      {tab.pinned ? <Pin className="size-3 shrink-0 text-[var(--muted)]" aria-label="固定标签" /> : null}
     </button>
   )
 }
 
 function DragPreviewCard({ tab }: BrowserTabCardProps) {
   return (
-    <div className="drag-preview-float flex min-h-[46px] w-[272px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
+    <div className="drag-preview-float flex min-h-[34px] w-[244px] items-center gap-2 rounded-md bg-white/88 backdrop-blur-md px-2 py-1 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
       <SiteIcon src={tab.favIconUrl} label={tab.title} />
-      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">{tab.title}</div>
+      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">{tab.title}</div>
     </div>
   )
 }
 
 function SavedTabDragPreviewCard({ bookmark }: { bookmark: Bookmark }) {
   return (
-    <div className="drag-preview-float flex min-h-[46px] w-[272px] items-center gap-2 rounded-md bg-white px-2 py-1.5 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
+    <div className="drag-preview-float flex min-h-[34px] w-[244px] items-center gap-2 rounded-md bg-white/88 backdrop-blur-md px-2 py-1 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
       <SiteIcon src={bookmark.icon} label={bookmark.name} />
-      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+      <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
         {bookmark.name}
       </div>
     </div>
@@ -2384,8 +2516,8 @@ function SavedTabDragPreviewCard({ bookmark }: { bookmark: Bookmark }) {
 
 function SpaceDragPreviewCard({ space }: { space: Space }) {
   return (
-    <div className="drag-preview-float w-[208px] rounded-md bg-white shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
-      <div className="flex items-center rounded-md px-2.5 py-2 text-left text-[var(--text-strong)]">
+    <div className="drag-preview-float w-[184px] rounded-md bg-white/88 backdrop-blur-md shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
+      <div className="flex items-center rounded-md px-2.5 py-1.5 text-left text-[var(--text-strong)]">
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-medium">{space.name}</div>
         </div>
@@ -2396,10 +2528,10 @@ function SpaceDragPreviewCard({ space }: { space: Space }) {
 
 function GroupDragPreviewCard({ group }: { group: Group }) {
   return (
-    <div className="drag-preview-float w-[420px] rounded-md bg-white px-2 py-2 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
+    <div className="drag-preview-float w-[320px] rounded-md bg-white/88 backdrop-blur-md px-2.5 py-2 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
       <div className="flex items-center gap-2 text-left text-[var(--text-strong)]">
         <GripVertical className="size-3.5 shrink-0 text-[var(--muted)]" />
-        <div className="min-w-0 flex-1 truncate text-[15px] font-medium leading-5">{group.name}</div>
+        <div className="min-w-0 flex-1 truncate text-[14px] font-medium leading-5">{group.name}</div>
         <div className="rounded-full bg-[var(--panel)] px-2 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
           {group.items.length}
         </div>
@@ -2512,9 +2644,9 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
       ref={setNodeRef}
       style={style}
       className={clsx(
-        'group relative cursor-grab touch-manipulation transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing',
+        'group relative cursor-grab touch-manipulation transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing rounded-md',
         isOver ? 'drag-target-snap opacity-85' : '',
-        isDragging ? 'opacity-35' : '',
+        isDragging ? 'opacity-20 border border-dashed border-[var(--accent)] bg-transparent shadow-none' : '',
       )}
       {...listeners}
     >
@@ -2522,31 +2654,38 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
         href={bookmark.url}
         title={bookmark.name}
         draggable={false}
-        className="flex min-h-[46px] items-center gap-2 rounded-md bg-white py-1.5 pl-2 pr-8 text-left shadow-[var(--card-shadow)] outline outline-1 outline-black/5 transition-[background-color,box-shadow,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
+        className={clsx(
+          'flex min-h-[34px] items-center gap-1.5 rounded-md py-1 pl-2 pr-7 text-left outline outline-1 transition-[background-color,box-shadow,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+          isDragging
+            ? 'opacity-0 pointer-events-none'
+            : 'bg-white shadow-[var(--card-shadow)] outline-black/5 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]',
+        )}
       >
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
-        <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+        <span className="min-w-0 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
           {bookmark.name}
         </span>
       </a>
 
-      <button
-        ref={buttonRef}
-        type="button"
-        aria-label={`${bookmark.name} 设置`}
-        onClick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          toggleMenu()
-        }}
-        onPointerDown={(event) => event.stopPropagation()}
-        className={clsx(
-          'absolute right-1.5 top-1/2 z-30 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]',
-          menuPosition ? 'opacity-100' : '',
-        )}
-      >
-        <MoreHorizontal className="size-3.5" />
-      </button>
+      {!isDragging && (
+        <button
+          ref={buttonRef}
+          type="button"
+          aria-label={`${bookmark.name} 设置`}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            toggleMenu()
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          className={clsx(
+            'absolute right-1 top-1/2 z-30 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]',
+            menuPosition ? 'opacity-100' : '',
+          )}
+        >
+          <MoreHorizontal className="size-3" />
+        </button>
+      )}
 
       {menuPosition ? (
         <div
@@ -2579,16 +2718,18 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
 
 function PreviewBookmarkCard({ bookmark }: { bookmark: Group['items'][number] }) {
   return (
-    <div className="drag-slot-snap min-h-[46px] rounded-md bg-[var(--accent-soft)] p-1 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22),0_8px_18px_rgba(39,118,84,0.10)] transition-opacity duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]">
-      <div className="flex h-full items-center gap-2 rounded-[5px] bg-white/78 px-2 text-left shadow-[inset_0_0_0_1px_rgba(39,118,84,0.10)]">
+    <div className="drag-slot-snap drag-placeholder-pulse min-h-[34px] rounded-md border border-dashed border-[var(--accent)] p-0.5 transition-all duration-200">
+      <div className="flex h-full items-center gap-1.5 rounded-[5px] bg-white/60 px-2 text-left">
         <SiteIcon src={bookmark.icon} label={bookmark.name} />
-        <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+        <span className="min-w-0 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
           {bookmark.name}
         </span>
       </div>
     </div>
   )
 }
+
+
 
 type ComposerProps = {
   autoFocus?: boolean
@@ -3047,10 +3188,10 @@ function SiteIconImage({ src, label }: { src?: string; label: string }) {
   if (!src || failedSrc === src) {
     return (
       <div
-        className="flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--panel)] text-[var(--muted)] outline outline-1 outline-black/6"
+        className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--panel)] text-[var(--muted)] outline outline-1 outline-black/6"
         aria-label={label}
       >
-        <Globe className="size-3.5" />
+        <Globe className="size-3" />
       </div>
     )
   }
@@ -3059,9 +3200,9 @@ function SiteIconImage({ src, label }: { src?: string; label: string }) {
     <img
       src={src}
       alt=""
-      width={28}
-      height={28}
-      className="size-7 shrink-0 rounded-md object-contain"
+      width={24}
+      height={24}
+      className="size-6 shrink-0 rounded-md object-contain"
       loading="lazy"
       onError={() => setFailedSrc(src)}
     />
@@ -3139,6 +3280,48 @@ function buildPreviewItems(
   }
 
   return movePreviewItem(group.items, activeDragItem.bookmark.id, getAdjustedDropIndex(activeDragItem, dragTarget))
+}
+
+function getSortedGroups(
+  groups: Group[],
+  activeDragItem: ActiveDragItem | null,
+  groupDragTarget: GroupDropTarget | null,
+): Group[] {
+  if (!activeDragItem || activeDragItem.type !== 'group' || !groupDragTarget) {
+    return groups
+  }
+
+  const activeGroup = activeDragItem.group
+  const activeIndex = activeDragItem.index
+  const targetIndex = groupDragTarget.index
+
+  const filtered = groups.filter((g) => g.id !== activeGroup.id)
+  const adjustedTargetIndex = activeIndex < targetIndex ? Math.max(0, targetIndex - 1) : targetIndex
+
+  const result = [...filtered]
+  result.splice(adjustedTargetIndex, 0, activeGroup)
+  return result
+}
+
+function getSortedSpaces(
+  spaces: Space[],
+  activeDragItem: ActiveDragItem | null,
+  spaceDragTarget: SpaceDropTarget | null,
+): Space[] {
+  if (!activeDragItem || activeDragItem.type !== 'space' || !spaceDragTarget) {
+    return spaces
+  }
+
+  const activeSpace = activeDragItem.space
+  const activeIndex = activeDragItem.index
+  const targetIndex = spaceDragTarget.index
+
+  const filtered = spaces.filter((s) => s.id !== activeSpace.id)
+  const adjustedTargetIndex = activeIndex < targetIndex ? Math.max(0, targetIndex - 1) : targetIndex
+
+  const result = [...filtered]
+  result.splice(adjustedTargetIndex, 0, activeSpace)
+  return result
 }
 
 function resolveSpaceDropTarget(

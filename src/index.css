@@ -13,11 +13,11 @@
   --accent: oklch(0.57 0.09 168);
   --accent-soft: oklch(0.96 0.024 168);
   --card-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.06),
-    0 10px 24px rgba(15, 23, 42, 0.04);
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 4px 12px rgba(15, 23, 42, 0.03);
   --card-shadow-strong:
-    0 2px 6px rgba(15, 23, 42, 0.09),
-    0 16px 30px rgba(15, 23, 42, 0.08);
+    0 4px 16px rgba(15, 23, 42, 0.06),
+    0 16px 36px rgba(15, 23, 42, 0.06);
   font-family:
     ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
@@ -79,6 +79,8 @@ a {
     animation: drag-preview-float 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
     transform-origin: center;
     will-change: transform, opacity;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
   }
 
   .drag-slot-snap {
@@ -92,17 +94,37 @@ a {
     transform-origin: center;
     will-change: transform;
   }
+
+  .drag-placeholder-pulse {
+    animation: drag-placeholder-pulse 1.8s infinite ease-in-out;
+  }
 }
 
 @keyframes drag-preview-float {
   0% {
     opacity: 0.82;
-    transform: scale(0.982) translateY(2px);
+    transform: scale(0.982) translateY(2px) rotate(0deg);
   }
 
   100% {
-    opacity: 1;
-    transform: scale(1.008) translateY(-1px);
+    opacity: 0.98;
+    transform: scale(1.018) translateY(-2px) rotate(1.2deg);
+  }
+}
+
+@keyframes drag-placeholder-pulse {
+  0%, 100% {
+    opacity: 0.65;
+    border-color: var(--accent);
+    background-color: color-mix(in oklab, var(--accent) 6%, transparent);
+    box-shadow: 0 0 0 rgba(39, 118, 84, 0);
+  }
+
+  50% {
+    opacity: 0.95;
+    border-color: var(--accent);
+    background-color: color-mix(in oklab, var(--accent) 12%, transparent);
+    box-shadow: 0 0 8px color-mix(in oklab, var(--accent) 22%, transparent);
   }
 }
 
