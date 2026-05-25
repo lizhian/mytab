@@ -41,6 +41,7 @@ import {
   Trash2,
   Upload,
   X,
+  Search,
 } from 'lucide-react'
 import { forwardRef, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -190,6 +191,7 @@ function App() {
   const dragTargetRef = useRef<DropTarget | null>(null)
   const groupDragTargetRef = useRef<GroupDropTarget | null>(null)
   const spaceDragTargetRef = useRef<SpaceDropTarget | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
   const [spaceMenuOpenId, setSpaceMenuOpenId] = useState<string | null>(null)
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialog | null>(null)
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
@@ -618,6 +620,29 @@ function App() {
       null
     )
   }, [workspace])
+
+  const filteredGroups = useMemo(() => {
+    if (!activeSpace) {
+      return []
+    }
+
+    const query = searchQuery.trim().toLowerCase()
+    if (!query) {
+      return activeSpace.groups
+    }
+
+    return activeSpace.groups
+      .map((group) => {
+        const matchedItems = group.items.filter((item) =>
+          item.name.toLowerCase().includes(query),
+        )
+        return {
+          ...group,
+          items: matchedItems,
+        }
+      })
+      .filter((group) => group.items.length > 0)
+  }, [activeSpace, searchQuery])
 
   const browserTabCount = browserTabs.length
   const collectableBrowserTabCount = browserTabs.filter((tab) => !tab.pinned).length
@@ -1575,11 +1600,39 @@ function App() {
                       {activeSpace.name}
                     </h2>
                     <div className="rounded-full bg-[var(--panel)] px-2 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
-                      {activeSpace.groups.length} 组 / {countBookmarks(activeSpace)} 个标签
+                      {searchQuery.trim() ? (
+                        <>
+                          找到 {filteredGroups.length} 组 / {filteredGroups.reduce((acc, g) => acc + g.items.length, 0)} 个匹配标签
+                        </>
+                      ) : (
+                        <>
+                          {activeSpace.groups.length} 组 / {countBookmarks(activeSpace)} 个标签
+                        </>
+                      )}
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2">
+                    <div className="relative flex items-center">
+                      <Search className="absolute left-2.5 size-3.5 text-[var(--muted)] pointer-events-none" />
+                      <input
+                        type="text"
+                        placeholder="搜索标签..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="h-8 w-44 rounded-md border border-black/6 bg-[var(--panel)] pl-8 pr-7 text-[13px] font-medium text-[var(--text-strong)] placeholder-[var(--muted)] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus:w-56 focus:border-[var(--accent)]/55 focus:bg-[var(--surface)] focus:shadow-[var(--card-shadow)] focus:outline-none"
+                      />
+                      {searchQuery ? (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          className="absolute right-2 flex size-4 items-center justify-center rounded-full text-[var(--muted)] hover:bg-black/5 hover:text-[var(--text-strong)]"
+                        >
+                          <X className="size-2.5" />
+                        </button>
+                      ) : null}
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => setWorkspaceDialog({ type: 'create-group' })}
@@ -1606,9 +1659,17 @@ function App() {
                       <p className="mt-1 text-sm text-[var(--muted)]">保持整理路径尽量短，收纳动作才会持续发生。</p>
                     </div>
                   </div>
+                ) : filteredGroups.length === 0 ? (
+                  <div className="flex min-h-[260px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] px-5">
+                    <div className="max-w-sm text-center">
+                      <ListFilter className="mx-auto size-5 text-[var(--muted)]" />
+                      <p className="mt-3 text-sm text-[var(--text-strong)]">未找到匹配的标签</p>
+                      <p className="mt-1 text-sm text-[var(--muted)]">请尝试输入其他搜索词或清除筛选</p>
+                    </div>
+                  </div>
                 ) : (
                   <div className="space-y-3">
-                    {getSortedGroups(activeSpace.groups, activeDragItem, groupDragTarget).map((group, index) => (
+                    {getSortedGroups(filteredGroups, activeDragItem, groupDragTarget).map((group, index) => (
                       <GroupSection
                         key={group.id}
                         activeSpaceId={activeSpace.id}
