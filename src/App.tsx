@@ -49,7 +49,7 @@ import {
   X,
   Search,
 } from 'lucide-react'
-import { forwardRef, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, forwardRef, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getOpenTabs,
   organizeOpenTabsByDomain,
@@ -65,11 +65,13 @@ import {
   cacheBrowserTabFavicons,
   createBookmarkFromDraft,
   createBookmarkFromTab,
+  defaultUiSettings,
   exportWorkspaceBackup,
   faviconFromUrl,
   hasBookmarkSync,
   importWorkspaceBackup,
   loadState,
+  loadUiSettings,
   moveBookmarkNode,
   moveSpaceNode,
   removeBookmarkNode,
@@ -77,7 +79,9 @@ import {
   renameBookmarkNode,
   replaceSyncRootWithWorkspace,
   saveState,
+  saveUiSettings,
   subscribeToWorkspaceChanges,
+  type UiSettings,
   updateBookmarkNodeFromDraft,
   updateBookmarkFromDraft,
 } from './lib/persistence'
@@ -136,6 +140,32 @@ type WorkspaceDialog =
   | { type: 's3-sync' }
 
 const S3_AUTO_SYNC_INTERVAL_MS = 60_000
+
+const GROUP_TONES = [
+  { background: '#f8f5fb', label: '#eee7f6', accent: '#9b73bd' },
+  { background: '#fbf8ef', label: '#f5e9c3', accent: '#c79624' },
+  { background: '#f2f8fb', label: '#dfeff8', accent: '#328dcb' },
+  { background: '#f3f9f5', label: '#dfeee4', accent: '#67a17b' },
+  { background: '#fbf5f6', label: '#f3e3e6', accent: '#bd7584' },
+  { background: '#f6f6f4', label: '#e9e9e6', accent: '#85847f' },
+  { background: '#fff6f0', label: '#f9e4d5', accent: '#cd7d3b' },
+] as const
+
+const FALLBACK_EMOJIS = [
+  '🍇', '🍈', '🍉', '🍊', '🍋', '🍋‍🟩', '🍌', '🍍', '🥭', '🍎', '🍏', '🍐', '🍑',
+  '🍒', '🍓', '🫐', '🥝', '🍅', '🫒', '🥥', '🥑', '🍆', '🥔', '🥕', '🌽', '🌶️',
+  '🫑', '🥒', '🥬', '🥦', '🧄', '🧅', '🥜', '🫘', '🌰', '🫚', '🫛', '🍄‍🟫', '🫜',
+  '🍞', '🥐', '🥖', '🫓', '🥨', '🥯', '🥞', '🧇', '🧀', '🍖', '🍗', '🥩', '🥓',
+  '🍔', '🍟', '🍕', '🌭', '🥪', '🌮', '🌯', '🫔', '🥙', '🧆', '🥚', '🍳', '🥘',
+  '🍲', '🫕', '🥣', '🥗', '🍿', '🧈', '🧂', '🥫', '🍝', '🍱', '🍘', '🍙', '🍚',
+  '🍛', '🍜', '🍠', '🍢', '🍣', '🍤', '🍥', '🥮', '🍡', '🥟', '🥠', '🥡', '🍦',
+  '🍧', '🍨', '🍩', '🍪', '🎂', '🍰', '🧁', '🥧', '🍫', '🍬', '🍭', '🍮', '🍯',
+  '🍼', '🥛', '☕', '🫖', '🍵', '🍶', '🍾', '🍷', '🍸', '🍹', '🍺', '🍻', '🥂',
+  '🥃', '🫗', '🥤', '🧋', '🧃', '🧉', '🥢', '🍽️', '🍴', '🥄', '🔪', '🫙', '🏺',
+] as const
+
+const FallbackEmojiContext = createContext(false)
+const defaultFaviconFingerprintCache = new Map<string, Promise<number | null>>()
 
 const dragDropAnimation: DropAnimation = {
   duration: 190,
@@ -204,6 +234,7 @@ function App() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [isReady, setIsReady] = useState(false)
   const [s3SyncSettings, setS3SyncSettings] = useState<S3SyncSettings>(defaultS3SyncSettings)
+  const [uiSettings, setUiSettings] = useState<UiSettings>(defaultUiSettings)
   const [s3Operation, setS3Operation] = useState<'backup' | 'pull' | 'push' | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const hasLoadedRef = useRef(false)
@@ -236,6 +267,15 @@ function App() {
   const showToast = useCallback((message: string) => {
     setToastMessage(message)
   }, [])
+
+  const updateFallbackEmoji = useCallback((fallbackEmoji: boolean) => {
+    const nextSettings = { fallbackEmoji }
+    setUiSettings(nextSettings)
+    void saveUiSettings(nextSettings).catch(() => {
+      setUiSettings((current) => ({ ...current, fallbackEmoji: !fallbackEmoji }))
+      showToast('回退emoji设置保存失败')
+    })
+  }, [showToast])
 
   const markS3Dirty = useCallback(async () => {
     if (Date.now() < suppressS3DirtyUntilRef.current) {
@@ -483,10 +523,11 @@ function App() {
 
     const bootstrap = async () => {
       try {
-        const [savedState, liveTabs, savedS3SyncSettings] = await Promise.all([
+        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings] = await Promise.all([
           loadState(),
           getOpenTabs(),
           loadS3SyncSettings(),
+          loadUiSettings(),
         ])
 
         if (!isMounted) {
@@ -496,6 +537,7 @@ function App() {
         setWorkspace(savedState)
         setBrowserTabs(liveTabs)
         setS3SyncSettings(savedS3SyncSettings)
+        setUiSettings(savedUiSettings)
         setWorkspaceError(null)
       } catch (error) {
         if (!isMounted) {
@@ -1368,6 +1410,7 @@ function App() {
   }
 
   return (
+    <FallbackEmojiContext.Provider value={uiSettings.fallbackEmoji}>
     <DndContext
       autoScroll={{ enabled: false, layoutShiftCompensation: false }}
       sensors={sensors}
@@ -1412,7 +1455,9 @@ function App() {
                   <Plus className="size-3.5" />
                 </PlainIconButton>
                 <WorkspaceSettingsMenu
+                  fallbackEmojiEnabled={uiSettings.fallbackEmoji}
                   onExport={handleExportWorkspaceBackup}
+                  onFallbackEmojiChange={updateFallbackEmoji}
                   onImport={() => backupFileInputRef.current?.click()}
                   onOpenS3Sync={() => setWorkspaceDialog({ type: 's3-sync' })}
                   onPullRemoteFromS3={() => void pullRemoteFromS3()}
@@ -1527,7 +1572,7 @@ function App() {
                 </div>
               </header>
 
-              <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 py-3">
+              <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 pb-3">
                 {countUnsupportedItems(activeSpace) > 0 ? (
                   <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] leading-5 text-amber-900">
                     有 {countUnsupportedItems(activeSpace)} 个收藏夹项目未同步。请把书签放入分组，或移除分组下的子文件夹。
@@ -1658,6 +1703,7 @@ function App() {
         />
       ) : null}
     </DndContext>
+    </FallbackEmojiContext.Provider>
   )
 }
 
@@ -1825,8 +1871,10 @@ function MenuAction({
 }
 
 function WorkspaceSettingsMenu({
+  fallbackEmojiEnabled,
   isS3Configured,
   onExport,
+  onFallbackEmojiChange,
   onImport,
   onOpenS3Sync,
   onPullRemoteFromS3,
@@ -1835,8 +1883,10 @@ function WorkspaceSettingsMenu({
   s3Operation,
   s3Status,
 }: {
+  fallbackEmojiEnabled: boolean
   isS3Configured: boolean
   onExport: () => void
+  onFallbackEmojiChange: (enabled: boolean) => void
   onImport: () => void
   onOpenS3Sync: () => void
   onPullRemoteFromS3: () => void
@@ -1929,6 +1979,31 @@ function WorkspaceSettingsMenu({
               onExport()
             }}
           />
+          <div className="my-1 border-t border-black/6 pt-1">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={fallbackEmojiEnabled}
+              onClick={() => onFallbackEmojiChange(!fallbackEmojiEnabled)}
+              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--text-strong)] transition-colors [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
+            >
+              <span>回退emoji</span>
+              <span
+                className={clsx(
+                  'relative h-4 w-7 shrink-0 rounded-full transition-colors',
+                  fallbackEmojiEnabled ? 'bg-[var(--accent)]' : 'bg-black/16',
+                )}
+                aria-hidden="true"
+              >
+                <span
+                  className={clsx(
+                    'absolute top-0.5 size-3 rounded-full bg-white shadow-sm transition-transform',
+                    fallbackEmojiEnabled ? 'translate-x-3.5' : 'translate-x-0.5',
+                  )}
+                />
+              </span>
+            </button>
+          </div>
           <MenuAction
             icon={<Cloud className="size-3.5" />}
             label="S3配置"
@@ -2017,6 +2092,7 @@ function GroupSection({
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
+    ...getGroupToneStyle(group.id),
   }
 
   return (
@@ -2024,13 +2100,13 @@ function GroupSection({
       ref={setGroupNodeRef}
       style={style}
       className={clsx(
-        'group/group-section relative transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
-        isGroupOver ? 'bg-[var(--surface-muted)] shadow-[inset_0_0_0_1px_var(--accent)]' : '',
+        'group/group-section relative rounded-md bg-[var(--group-background)] p-2 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
+        isGroupOver ? 'shadow-[inset_0_0_0_1px_var(--group-accent)]' : '',
         isDragging ? 'z-10 opacity-25' : '',
       )}
     >
       <div
-        className="flex min-h-8 cursor-pointer touch-manipulation items-center justify-between gap-1.5 rounded-md px-1 py-0.5 text-left transition-[background-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)]"
+        className="sticky top-0 z-20 -mx-2 -mt-2 flex min-h-8 cursor-pointer touch-manipulation items-center justify-between gap-1.5 rounded-t-md bg-[var(--group-background)] px-2 pb-1 pt-2 text-left shadow-[0_1px_0_rgba(55,53,47,0.06)] transition-[background-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--group-label)]"
         onClick={onToggle}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -2051,19 +2127,22 @@ function GroupSection({
               group.collapsed ? '-rotate-90' : 'rotate-0',
             )}
           />
-          <GroupNameControl
-            isEditing={isEditingName}
-            name={group.name}
-            onCancel={() => setIsEditingName(false)}
-            onStartEditing={() => setIsEditingName(true)}
-            onSubmit={(name) => {
-              onRename(name)
-              setIsEditingName(false)
-            }}
-          />
-          <span className="px-1.5 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
-            {group.items.length}
-          </span>
+          <div className="flex min-w-0 items-center gap-1 rounded-md bg-[var(--group-label)] px-1.5 py-0.5">
+            <span className="size-2 shrink-0 rounded-full bg-[var(--group-accent)]" aria-hidden="true" />
+            <GroupNameControl
+              isEditing={isEditingName}
+              name={group.name}
+              onCancel={() => setIsEditingName(false)}
+              onStartEditing={() => setIsEditingName(true)}
+              onSubmit={(name) => {
+                onRename(name)
+                setIsEditingName(false)
+              }}
+            />
+            <span className="px-1 py-0.5 text-[11px] text-[var(--group-accent)] [font-variant-numeric:tabular-nums]">
+              {group.items.length}
+            </span>
+          </div>
         </div>
 
         <div
@@ -2092,7 +2171,7 @@ function GroupSection({
             ref={setGroupDropNodeRef}
             className={clsx(
               'rounded-md transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
-              isGroupDropOver ? 'bg-[var(--accent-soft)] shadow-[inset_0_0_0_1px_var(--accent)]' : '',
+              isGroupDropOver ? 'bg-[var(--group-label)] shadow-[inset_0_0_0_1px_var(--group-accent)]' : '',
             )}
           >
             {group.items.length === 0 ? (
@@ -2365,7 +2444,12 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
       {...listeners}
       {...attributes}
     >
-      <SiteIcon src={faviconFromUrl(tab.url)} label={tab.title} />
+      <SiteIcon
+        src={tab.favIconUrl}
+        fallbackSrc={faviconFromUrl(tab.url)}
+        fallbackKey={tab.url}
+        label={tab.title}
+      />
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
         {tab.title}
       </div>
@@ -2377,7 +2461,12 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
 function DragPreviewCard({ tab }: BrowserTabCardProps) {
   return (
     <div className="drag-preview-float flex min-h-[34px] w-[244px] items-center gap-2 rounded-md bg-white/88 backdrop-blur-md px-2 py-1 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
-      <SiteIcon src={faviconFromUrl(tab.url)} label={tab.title} />
+      <SiteIcon
+        src={tab.favIconUrl}
+        fallbackSrc={faviconFromUrl(tab.url)}
+        fallbackKey={tab.url}
+        label={tab.title}
+      />
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">{tab.title}</div>
     </div>
   )
@@ -2389,6 +2478,7 @@ function SavedTabDragPreviewCard({ bookmark }: { bookmark: Bookmark }) {
       <SiteIcon
         src={bookmark.icon}
         fallbackSrc={faviconFromUrl(bookmark.url)}
+        fallbackKey={bookmark.url}
         label={bookmark.name}
       />
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
@@ -2545,6 +2635,7 @@ function BookmarkDropTargetCard({
         <SiteIcon
           src={bookmark.icon}
           fallbackSrc={faviconFromUrl(bookmark.url)}
+          fallbackKey={bookmark.url}
           label={bookmark.name}
         />
         <span className="min-w-0 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
@@ -3051,19 +3142,22 @@ function BookmarkComposer({
 function SiteIcon({
   src,
   fallbackSrc,
+  fallbackKey,
   label,
 }: {
   src?: string
   fallbackSrc?: string
+  fallbackKey: string
   label: string
 }) {
-  const sourceKey = `${src ?? 'missing'}|${fallbackSrc ?? 'missing'}`
+  const sourceKey = `${src ?? 'missing'}|${fallbackSrc ?? 'missing'}|${fallbackKey}`
 
   return (
     <SiteIconImage
       key={sourceKey}
       src={src}
       fallbackSrc={fallbackSrc}
+      fallbackKey={fallbackKey}
       label={label}
     />
   )
@@ -3072,20 +3166,35 @@ function SiteIcon({
 function SiteIconImage({
   src,
   fallbackSrc,
+  fallbackKey,
   label,
 }: {
   src?: string
   fallbackSrc?: string
+  fallbackKey: string
   label: string
 }) {
+  const fallbackEmojiEnabled = useContext(FallbackEmojiContext)
   const [failedSources, setFailedSources] = useState<string[]>([])
+  const [defaultIconSources, setDefaultIconSources] = useState<string[]>([])
   const currentSrc = [src, fallbackSrc]
     .filter((source, index, sources): source is string =>
       Boolean(source) && sources.indexOf(source) === index,
     )
     .find((source) => !failedSources.includes(source))
 
-  if (!currentSrc) {
+  if (!currentSrc || (fallbackEmojiEnabled && defaultIconSources.includes(currentSrc))) {
+    if (fallbackEmojiEnabled) {
+      return (
+        <div
+          className="flex size-6 shrink-0 items-center justify-center rounded-md bg-white/75 text-[17px] leading-none outline outline-1 outline-black/6"
+          aria-label={`${label} 的回退图标`}
+        >
+          {fallbackEmojiFromLink(fallbackKey)}
+        </div>
+      )
+    }
+
     return (
       <div
         className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--panel)] text-[var(--muted)] outline outline-1 outline-black/6"
@@ -3098,12 +3207,28 @@ function SiteIconImage({
 
   return (
     <img
+      key={`${currentSrc}|${fallbackEmojiEnabled ? 'check-default' : 'normal'}`}
       src={currentSrc}
       alt=""
       width={24}
       height={24}
       className="size-6 shrink-0 rounded-md object-contain"
       loading="lazy"
+      onLoad={(event) => {
+        if (!fallbackEmojiEnabled || !fallbackSrc) {
+          return
+        }
+
+        void isDefaultFavicon(event.currentTarget, fallbackSrc).then((isDefault) => {
+          if (!isDefault) {
+            return
+          }
+
+          setDefaultIconSources((current) =>
+            current.includes(currentSrc) ? current : [...current, currentSrc],
+          )
+        })
+      }}
       onError={() => {
         setFailedSources((current) =>
           current.includes(currentSrc) ? current : [...current, currentSrc],
@@ -3146,6 +3271,105 @@ function formatTimestampGroupName(date: Date) {
   const pad = (value: number) => String(value).padStart(2, '0')
 
   return `${date.getFullYear()}年${pad(date.getMonth() + 1)}月${pad(date.getDate())}日${pad(date.getHours())}时${pad(date.getMinutes())}分${pad(date.getSeconds())}秒`
+}
+
+function getGroupToneStyle(groupId: string): CSSProperties {
+  let hash = 0
+  for (const character of groupId) {
+    hash = (hash * 31 + character.charCodeAt(0)) >>> 0
+  }
+
+  const tone = GROUP_TONES[hash % GROUP_TONES.length]
+  return {
+    '--group-background': tone.background,
+    '--group-label': tone.label,
+    '--group-accent': tone.accent,
+  } as CSSProperties
+}
+
+function fallbackEmojiFromLink(link: string) {
+  let hash = 2_166_136_261
+  for (const character of link) {
+    hash ^= character.codePointAt(0) ?? 0
+    hash = Math.imul(hash, 16_777_619)
+  }
+
+  return FALLBACK_EMOJIS[(hash >>> 0) % FALLBACK_EMOJIS.length]
+}
+
+async function isDefaultFavicon(image: HTMLImageElement, source: string) {
+  const referenceUrl = defaultFaviconReferenceUrl(source)
+  if (!referenceUrl) {
+    return false
+  }
+
+  const imageFingerprint = faviconPixelFingerprint(image)
+  if (imageFingerprint === null) {
+    return false
+  }
+
+  let referenceFingerprint = defaultFaviconFingerprintCache.get(referenceUrl)
+  if (!referenceFingerprint) {
+    referenceFingerprint = loadFaviconFingerprint(referenceUrl)
+    defaultFaviconFingerprintCache.set(referenceUrl, referenceFingerprint)
+  }
+
+  return imageFingerprint === await referenceFingerprint
+}
+
+function defaultFaviconReferenceUrl(source: string) {
+  try {
+    const referenceUrl = new URL(source)
+    const missingPageUrl = 'https://mytab-fallback-icon.invalid/'
+
+    if (referenceUrl.searchParams.has('pageUrl')) {
+      referenceUrl.searchParams.set('pageUrl', missingPageUrl)
+      return referenceUrl.toString()
+    }
+
+    if (referenceUrl.searchParams.has('domain_url')) {
+      referenceUrl.searchParams.set('domain_url', missingPageUrl)
+      return referenceUrl.toString()
+    }
+  } catch {
+    return null
+  }
+
+  return null
+}
+
+function loadFaviconFingerprint(source: string) {
+  return new Promise<number | null>((resolve) => {
+    const image = new Image()
+    image.onload = () => resolve(faviconPixelFingerprint(image))
+    image.onerror = () => resolve(null)
+    image.src = source
+  })
+}
+
+function faviconPixelFingerprint(image: CanvasImageSource) {
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = 32
+    canvas.height = 32
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (!context) {
+      return null
+    }
+
+    context.clearRect(0, 0, 32, 32)
+    context.drawImage(image, 0, 0, 32, 32)
+
+    let hash = 2_166_136_261
+    for (const value of context.getImageData(0, 0, 32, 32).data) {
+      hash ^= value
+      hash = Math.imul(hash, 16_777_619)
+    }
+
+    return hash >>> 0
+  } catch {
+    return null
+  }
 }
 
 function formatDateForFileName(date: Date) {

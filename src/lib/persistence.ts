@@ -4,7 +4,16 @@ import type { BrowserTab } from './chrome-tabs'
 const STORAGE_KEY = 'mytab.workspace.v1'
 const SYNC_SETTINGS_KEY = 'mytab.bookmarkSync.v1'
 const FAVICON_CACHE_KEY = 'mytab.faviconCache.v1'
+const UI_SETTINGS_KEY = 'mytab.uiSettings.v1'
 const SYNC_ROOT_TITLE = 'mytab'
+
+export type UiSettings = {
+  fallbackEmoji: boolean
+}
+
+export const defaultUiSettings: UiSettings = {
+  fallbackEmoji: false,
+}
 
 type WorkspaceBackup = {
   version: number
@@ -79,6 +88,33 @@ const defaultState = (): WorkspaceState => ({
 const hasChromeStorage = () => typeof chrome !== 'undefined' && !!chrome.storage?.local
 
 const isExtensionStorageEnvironment = () => hasChromeStorage()
+
+export async function loadUiSettings(): Promise<UiSettings> {
+  try {
+    const stored =
+      hasChromeStorage() ?
+        (await chrome.storage.local.get(UI_SETTINGS_KEY))[UI_SETTINGS_KEY]
+      : JSON.parse(window.localStorage.getItem(UI_SETTINGS_KEY) ?? 'null')
+
+    return {
+      fallbackEmoji:
+        isRecord(stored) && typeof stored.fallbackEmoji === 'boolean' ?
+          stored.fallbackEmoji
+        : defaultUiSettings.fallbackEmoji,
+    }
+  } catch {
+    return defaultUiSettings
+  }
+}
+
+export async function saveUiSettings(settings: UiSettings) {
+  if (hasChromeStorage()) {
+    await chrome.storage.local.set({ [UI_SETTINGS_KEY]: settings })
+    return
+  }
+
+  window.localStorage.setItem(UI_SETTINGS_KEY, JSON.stringify(settings))
+}
 
 export const hasBookmarkSync = () =>
   typeof chrome !== 'undefined' && !!chrome.bookmarks && !!chrome.storage?.local
