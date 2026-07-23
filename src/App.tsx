@@ -5,10 +5,8 @@ import {
   closestCenter,
   defaultDropAnimationSideEffects,
   pointerWithin,
-  type ClientRect,
   type CollisionDetection,
   type DragEndEvent,
-  type DragOverEvent,
   type DragStartEvent,
   type DropAnimation,
   useDraggable,
@@ -16,6 +14,14 @@ import {
   useSensor,
   useSensors,
 } from '@dnd-kit/core'
+import {
+  arrayMove,
+  rectSortingStrategy,
+  SortableContext,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 import clsx from 'clsx'
 import {
   ChevronDown,
@@ -94,10 +100,8 @@ import {
 import type {
   Bookmark,
   BookmarkDraft,
-  DropTarget,
   Group,
   Space,
-  SpaceDropTarget,
   WorkspaceState,
 } from './types'
 
@@ -105,12 +109,10 @@ type ActiveDragItem =
   | {
       type: 'space'
       space: Space
-      index: number
     }
   | {
       type: 'group'
       group: Group
-      index: number
     }
   | {
       type: 'browser-tab'
@@ -120,7 +122,6 @@ type ActiveDragItem =
       type: 'saved-tab'
       bookmark: Bookmark
       groupId: string
-      index: number
     }
 
 type WorkspaceDialog =
@@ -133,10 +134,6 @@ type WorkspaceDialog =
   | { type: 'delete-space'; spaceId: string }
   | { type: 'delete-group'; groupId: string }
   | { type: 's3-sync' }
-
-type GroupDropTarget = {
-  index: number
-}
 
 const S3_AUTO_SYNC_INTERVAL_MS = 60_000
 
@@ -162,22 +159,36 @@ const dragCollisionDetection: CollisionDetection = (args) => {
     isAllowedDropTarget(activeType, container.data.current?.type),
   )
   const collisionArgs = { ...args, droppableContainers }
-  const pointerCollisions = pointerWithin(collisionArgs)
 
-  return pointerCollisions.length > 0 ? pointerCollisions : closestCenter(collisionArgs)
+  if (activeType === 'saved-tab' || activeType === 'browser-tab') {
+    const pointerCollisions = pointerWithin(collisionArgs)
+    const savedTabCollisions = pointerCollisions.filter(
+      (collision) =>
+        droppableContainers.find((container) => container.id === collision.id)?.data.current
+          ?.type === 'saved-tab',
+    )
+
+    if (savedTabCollisions.length > 0) {
+      return savedTabCollisions
+    }
+
+    return pointerCollisions
+  }
+
+  return closestCenter(collisionArgs)
 }
 
 function isAllowedDropTarget(activeType: unknown, targetType: unknown) {
   if (activeType === 'space') {
-    return targetType === 'space-target'
+    return targetType === 'space'
   }
 
   if (activeType === 'group') {
-    return targetType === 'group-order-target'
+    return targetType === 'group'
   }
 
   if (activeType === 'browser-tab' || activeType === 'saved-tab') {
-    return targetType === 'bookmark-target' || targetType === 'group-target'
+    return targetType === 'saved-tab' || targetType === 'group-drop'
   }
 
   return false
@@ -187,12 +198,6 @@ function App() {
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null)
   const [browserTabs, setBrowserTabs] = useState<BrowserTab[]>([])
   const [activeDragItem, setActiveDragItem] = useState<ActiveDragItem | null>(null)
-  const [dragTarget, setDragTarget] = useState<DropTarget | null>(null)
-  const [groupDragTarget, setGroupDragTarget] = useState<GroupDropTarget | null>(null)
-  const [spaceDragTarget, setSpaceDragTarget] = useState<SpaceDropTarget | null>(null)
-  const dragTargetRef = useRef<DropTarget | null>(null)
-  const groupDragTargetRef = useRef<GroupDropTarget | null>(null)
-  const spaceDragTargetRef = useRef<SpaceDropTarget | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [spaceMenuOpenId, setSpaceMenuOpenId] = useState<string | null>(null)
   const [workspaceDialog, setWorkspaceDialog] = useState<WorkspaceDialog | null>(null)
@@ -656,13 +661,6 @@ function App() {
   const onDragStart = (event: DragStartEvent) => {
     const data = event.active.data.current
 
-    setDragTarget(null)
-    dragTargetRef.current = null
-    setGroupDragTarget(null)
-    groupDragTargetRef.current = null
-    setSpaceDragTarget(null)
-    spaceDragTargetRef.current = null
-
     if (data?.type === 'browser-tab') {
       setActiveDragItem({
         type: 'browser-tab',
@@ -675,7 +673,6 @@ function App() {
       setActiveDragItem({
         type: 'space',
         space: data.space as Space,
-        index: Number(data.index),
       })
       return
     }
@@ -684,7 +681,6 @@ function App() {
       setActiveDragItem({
         type: 'group',
         group: data.group as Group,
-        index: Number(data.index),
       })
       return
     }
@@ -694,7 +690,6 @@ function App() {
         type: 'saved-tab',
         bookmark: data.bookmark as Bookmark,
         groupId: String(data.groupId),
-        index: Number(data.index),
       })
       return
     }
@@ -702,255 +697,133 @@ function App() {
     setActiveDragItem(null)
   }
 
-  const onDragOver = (event: DragOverEvent) => {
-    if (!workspace || !activeDragItem) {
-      setDragTarget(null)
-      dragTargetRef.current = null
-      setGroupDragTarget(null)
-      groupDragTargetRef.current = null
-      setSpaceDragTarget(null)
-      spaceDragTargetRef.current = null
+  const onDragEnd = async (event: DragEndEvent) => {
+    const activeData = event.active.data.current
+    const overData = event.over?.data.current
+    setActiveDragItem(null)
+
+    if (!workspace || !activeData || !overData) {
       return
     }
 
-    if (activeDragItem.type === 'space') {
-      setDragTarget(null)
-      dragTargetRef.current = null
-      setGroupDragTarget(null)
-      groupDragTargetRef.current = null
-      
-      const target = resolveSpaceDropTarget(
-        workspace,
-        event.over?.data.current,
-        event.over?.rect,
-        getActiveDragRect(event),
-      )
-      
-      const hasChanged = target?.index !== spaceDragTargetRef.current?.index
-      if (hasChanged) {
-        spaceDragTargetRef.current = target
-        setSpaceDragTarget(target)
-      }
-      return
-    }
+    if (activeData.type === 'space' && overData.type === 'space') {
+      const activeSpaceId = String(activeData.spaceId)
+      const overSpaceId = String(overData.spaceId)
+      const oldIndex = workspace.spaces.findIndex((space) => space.id === activeSpaceId)
+      const newIndex = workspace.spaces.findIndex((space) => space.id === overSpaceId)
 
-    if (activeDragItem.type === 'group') {
-      setDragTarget(null)
-      dragTargetRef.current = null
-      setSpaceDragTarget(null)
-      spaceDragTargetRef.current = null
-      
-      if (!activeSpace) {
-        setGroupDragTarget(null)
-        groupDragTargetRef.current = null
+      if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) {
         return
       }
-      
-      const target = resolveGroupDropTarget(
-        activeSpace,
-        event.over?.data.current,
-        event.over?.rect,
-        getActiveDragRect(event),
-      )
-      
-      const hasChanged = target?.index !== groupDragTargetRef.current?.index
-      if (hasChanged) {
-        groupDragTargetRef.current = target
-        setGroupDragTarget(target)
+
+      setWorkspace(moveSpaceToIndex(workspace, activeSpaceId, newIndex))
+
+      if (hasBookmarkSync()) {
+        await moveSpaceNode(activeSpaceId, getBookmarkApiSortIndex(oldIndex, newIndex))
+        await reloadWorkspace()
       }
-      return
-    }
-
-    setSpaceDragTarget(null)
-    spaceDragTargetRef.current = null
-    setGroupDragTarget(null)
-    groupDragTargetRef.current = null
-    
-    if (!activeSpace) {
-      setDragTarget(null)
-      dragTargetRef.current = null
-      return
-    }
-
-    const target = resolveDropTarget(activeSpace, event.over?.data.current, event.over?.rect, getActiveDragRect(event))
-    const hasChanged = 
-      target?.groupId !== dragTargetRef.current?.groupId || 
-      target?.index !== dragTargetRef.current?.index
-      
-    if (hasChanged) {
-      dragTargetRef.current = target
-      setDragTarget(target)
-    }
-  }
-
-  const onDragEnd = async (event: DragEndEvent) => {
-    if (!workspace || !activeDragItem) {
-      setActiveDragItem(null)
-      setDragTarget(null)
-      dragTargetRef.current = null
-      setGroupDragTarget(null)
-      groupDragTargetRef.current = null
-      setSpaceDragTarget(null)
-      spaceDragTargetRef.current = null
-      return
-    }
-
-    if (activeDragItem.type === 'space') {
-      const target = resolveSpaceDropTarget(
-        workspace!,
-        event.over?.data.current,
-        event.over?.rect,
-        getActiveDragRect(event),
-      )
-
-      if (target) {
-        if (hasBookmarkSync()) {
-          const nextIndex =
-            activeDragItem.index < target.index ? Math.max(0, target.index - 1) : target.index
-
-          if (nextIndex !== activeDragItem.index) {
-            await moveSpaceNode(activeDragItem.space.id, nextIndex)
-            await reloadWorkspace()
-          }
-        } else {
-          setWorkspace((current) => {
-            if (!current) {
-              return current
-            }
-
-            return moveSpace(current, activeDragItem, target)
-          })
-        }
-      }
-
-      setActiveDragItem(null)
-      setDragTarget(null)
-      dragTargetRef.current = null
-      setGroupDragTarget(null)
-      groupDragTargetRef.current = null
-      setSpaceDragTarget(null)
-      spaceDragTargetRef.current = null
       return
     }
 
     if (!activeSpace) {
-      setActiveDragItem(null)
-      setDragTarget(null)
-      dragTargetRef.current = null
-      setGroupDragTarget(null)
-      groupDragTargetRef.current = null
-      setSpaceDragTarget(null)
-      spaceDragTargetRef.current = null
       return
     }
 
-    if (activeDragItem.type === 'group') {
-      const target = resolveGroupDropTarget(
-        activeSpace,
-        event.over?.data.current,
-        event.over?.rect,
-        getActiveDragRect(event),
+    if (activeData.type === 'group' && overData.type === 'group') {
+      const activeGroupId = String(activeData.groupId)
+      const overGroupId = String(overData.groupId)
+      const oldIndex = activeSpace.groups.findIndex((group) => group.id === activeGroupId)
+      const newIndex = activeSpace.groups.findIndex((group) => group.id === overGroupId)
+
+      if (oldIndex === -1 || newIndex === -1 || oldIndex === newIndex) {
+        return
+      }
+
+      setWorkspace(moveGroupToIndex(workspace, activeSpace.id, activeGroupId, newIndex))
+
+      if (hasBookmarkSync()) {
+        await moveBookmarkNode(
+          activeGroupId,
+          activeSpace.id,
+          getBookmarkApiSortIndex(oldIndex, newIndex),
+        )
+        await reloadWorkspace()
+      }
+      return
+    }
+
+    if (activeData.type !== 'browser-tab' && activeData.type !== 'saved-tab') {
+      return
+    }
+
+    const target = resolveSortableBookmarkTarget(activeSpace, overData)
+    if (!target) {
+      return
+    }
+
+    if (activeData.type === 'browser-tab') {
+      const tab = activeData.tab as BrowserTab
+      const bookmark = createBookmarkFromTab(tab)
+      const nextWorkspace = insertBookmark(
+        workspace,
+        activeSpace.id,
+        target.groupId,
+        target.index,
+        bookmark,
       )
 
-      if (target) {
+      setWorkspace(nextWorkspace)
+
+      try {
         if (hasBookmarkSync()) {
-          const nextIndex =
-            activeDragItem.index < target.index ? Math.max(0, target.index - 1) : target.index
-
-          if (nextIndex !== activeDragItem.index) {
-            await moveBookmarkNode(activeDragItem.group.id, activeSpace.id, nextIndex)
-            await reloadWorkspace()
-          }
-        } else {
-          setWorkspace((current) => {
-            if (!current) {
-              return current
-            }
-
-            return moveGroupWithinSpace(current, activeSpace.id, activeDragItem, target)
-          })
+          await addBookmarkToGroup(target.groupId, bookmark, target.index)
+          await saveState(expandGroupInWorkspace(nextWorkspace, activeSpace.id, target.groupId))
+          await reloadWorkspace()
         }
-      }
 
-      setActiveDragItem(null)
-      setDragTarget(null)
-      dragTargetRef.current = null
-      setGroupDragTarget(null)
-      groupDragTargetRef.current = null
-      setSpaceDragTarget(null)
-      spaceDragTargetRef.current = null
+        await removeBrowserTab(tab.id)
+        showToast(`已收纳到「${getGroupName(activeSpace, target.groupId)}」`)
+      } finally {
+        setBrowserTabs(await getOpenTabs())
+      }
       return
     }
 
-    const target = resolveDropTarget(activeSpace, event.over?.data.current, event.over?.rect, getActiveDragRect(event))
+    const bookmark = activeData.bookmark as Bookmark
+    const sourceGroupId = String(activeData.groupId)
+    const sourceGroup = activeSpace.groups.find((group) => group.id === sourceGroupId)
+    const oldIndex = sourceGroup?.items.findIndex((item) => item.id === bookmark.id) ?? -1
+    const moved = sourceGroupId !== target.groupId || oldIndex !== target.index
 
-    if (target) {
-      if (activeDragItem.type === 'browser-tab') {
-        const bookmark = createBookmarkFromTab(activeDragItem.tab)
-
-        try {
-          if (hasBookmarkSync()) {
-            await addBookmarkToGroup(target.groupId, bookmark, target.index)
-            await saveState(expandGroupInWorkspace(workspace, activeSpace.id, target.groupId))
-            await reloadWorkspace()
-          } else {
-            const nextState = insertBookmark(workspace, activeSpace.id, target.groupId, target.index, bookmark)
-            setWorkspace(nextState)
-          }
-
-          await removeBrowserTab(activeDragItem.tab.id)
-          showToast(`已收纳到「${getGroupName(activeSpace, target.groupId)}」`)
-        } finally {
-          const tabs = await getOpenTabs()
-          setBrowserTabs(tabs)
-        }
-      } else {
-        if (hasBookmarkSync()) {
-          const insertionIndex = Math.max(0, getAdjustedDropIndex(activeDragItem, target))
-
-          if (activeDragItem.groupId !== target.groupId || insertionIndex !== activeDragItem.index) {
-            await moveBookmarkNode(activeDragItem.bookmark.id, target.groupId, insertionIndex)
-            await saveState(expandGroupInWorkspace(workspace, activeSpace.id, target.groupId))
-            await reloadWorkspace()
-            showToast(`已移动到「${getGroupName(activeSpace, target.groupId)}」`)
-          }
-        } else {
-          const moved =
-            activeDragItem.groupId !== target.groupId ||
-            Math.max(0, getAdjustedDropIndex(activeDragItem, target)) !== activeDragItem.index
-
-          setWorkspace((current) => {
-            if (!current) {
-              return current
-            }
-
-            return moveSavedTab(current, activeSpace.id, activeDragItem, target)
-          })
-
-          if (moved) {
-            showToast(`已移动到「${getGroupName(activeSpace, target.groupId)}」`)
-          }
-        }
-      }
+    if (!moved || oldIndex === -1) {
+      return
     }
 
-    setActiveDragItem(null)
-    setDragTarget(null)
-    dragTargetRef.current = null
-    setGroupDragTarget(null)
-    groupDragTargetRef.current = null
-    setSpaceDragTarget(null)
-    spaceDragTargetRef.current = null
+    const nextWorkspace = moveSavedTabToIndex(
+      workspace,
+      activeSpace.id,
+      bookmark.id,
+      sourceGroupId,
+      target.groupId,
+      target.index,
+    )
+    setWorkspace(nextWorkspace)
+
+    if (hasBookmarkSync()) {
+      const bookmarkApiIndex =
+        sourceGroupId === target.groupId
+          ? getBookmarkApiSortIndex(oldIndex, target.index)
+          : target.index
+      await moveBookmarkNode(bookmark.id, target.groupId, bookmarkApiIndex)
+      await saveState(expandGroupInWorkspace(nextWorkspace, activeSpace.id, target.groupId))
+      await reloadWorkspace()
+    }
+
+    showToast(`已移动到「${getGroupName(activeSpace, target.groupId)}」`)
   }
 
   const onDragCancel = () => {
     setActiveDragItem(null)
-    setDragTarget(null)
-    dragTargetRef.current = null
-    setGroupDragTarget(null)
-    groupDragTargetRef.current = null
-    setSpaceDragTarget(null)
-    spaceDragTargetRef.current = null
   }
 
   const handleAddSpace = async (name: string) => {
@@ -1500,7 +1373,6 @@ function App() {
       sensors={sensors}
       collisionDetection={dragCollisionDetection}
       onDragStart={onDragStart}
-      onDragOver={onDragOver}
       onDragEnd={onDragEnd}
       onDragCancel={onDragCancel}
     >
@@ -1567,32 +1439,36 @@ function App() {
                 </div>
               ) : null}
               <div className="space-y-1">
-                {getSortedSpaces(workspace.spaces, activeDragItem, spaceDragTarget).map((space, index) => (
-                  <SpaceCard
-                    key={space.id}
-                    index={index}
-                    isActive={workspace.activeSpaceId === space.id}
-                    isDeletingDisabled={workspace.spaces.length <= 1}
-                    isMenuOpen={spaceMenuOpenId === space.id}
-                    onDelete={() => {
-                      setSpaceMenuOpenId(null)
-                      setWorkspaceDialog({ type: 'delete-space', spaceId: space.id })
-                    }}
-                    onOpenMenu={() =>
-                      setSpaceMenuOpenId((current) => (current === space.id ? null : space.id))
-                    }
-                    onSelect={() =>
-                      setWorkspace((current) =>
-                        current ? { ...current, activeSpaceId: space.id } : current,
-                      )
-                    }
-                    onStartRename={() => {
-                      setSpaceMenuOpenId(null)
-                      setWorkspaceDialog({ type: 'rename-space', spaceId: space.id })
-                    }}
-                    space={space}
-                  />
-                ))}
+                <SortableContext
+                  items={workspace.spaces.map((space) => spaceSortableId(space.id))}
+                  strategy={verticalListSortingStrategy}
+                >
+                  {workspace.spaces.map((space) => (
+                    <SpaceCard
+                      key={space.id}
+                      isActive={workspace.activeSpaceId === space.id}
+                      isDeletingDisabled={workspace.spaces.length <= 1}
+                      isMenuOpen={spaceMenuOpenId === space.id}
+                      onDelete={() => {
+                        setSpaceMenuOpenId(null)
+                        setWorkspaceDialog({ type: 'delete-space', spaceId: space.id })
+                      }}
+                      onOpenMenu={() =>
+                        setSpaceMenuOpenId((current) => (current === space.id ? null : space.id))
+                      }
+                      onSelect={() =>
+                        setWorkspace((current) =>
+                          current ? { ...current, activeSpaceId: space.id } : current,
+                        )
+                      }
+                      onStartRename={() => {
+                        setSpaceMenuOpenId(null)
+                        setWorkspaceDialog({ type: 'rename-space', spaceId: space.id })
+                      }}
+                      space={space}
+                    />
+                  ))}
+                </SortableContext>
               </div>
             </div>
           </aside>
@@ -1675,28 +1551,30 @@ function App() {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {getSortedGroups(filteredGroups, activeDragItem, groupDragTarget).map((group, index) => (
-                      <GroupSection
-                        key={group.id}
-                        activeSpaceId={activeSpace.id}
-                        group={group}
-                        index={index}
-                        spaces={workspace.spaces}
-                        activeDragItem={activeDragItem}
-                        dragTarget={dragTarget}
-                        onDelete={() => setWorkspaceDialog({ type: 'delete-group', groupId: group.id })}
-                        onMoveToSpace={(targetSpaceId) => handleMoveGroupToSpace(group.id, targetSpaceId)}
-                        onOpen={() => handleOpenGroup(group)}
-                        onRename={(name) => handleRenameGroup(group.id, name)}
-                        onToggle={() => toggleGroup(group.id)}
-                        onDeleteBookmark={(bookmarkId) =>
-                          setWorkspaceDialog({ type: 'delete-bookmark', groupId: group.id, bookmarkId })
-                        }
-                        onEditBookmark={(bookmarkId) =>
-                          setWorkspaceDialog({ type: 'edit-bookmark', groupId: group.id, bookmarkId })
-                        }
-                      />
-                    ))}
+                    <SortableContext
+                      items={filteredGroups.map((group) => groupSortableId(group.id))}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      {filteredGroups.map((group) => (
+                        <GroupSection
+                          key={group.id}
+                          activeSpaceId={activeSpace.id}
+                          group={group}
+                          spaces={workspace.spaces}
+                          onDelete={() => setWorkspaceDialog({ type: 'delete-group', groupId: group.id })}
+                          onMoveToSpace={(targetSpaceId) => handleMoveGroupToSpace(group.id, targetSpaceId)}
+                          onOpen={() => handleOpenGroup(group)}
+                          onRename={(name) => handleRenameGroup(group.id, name)}
+                          onToggle={() => toggleGroup(group.id)}
+                          onDeleteBookmark={(bookmarkId) =>
+                            setWorkspaceDialog({ type: 'delete-bookmark', groupId: group.id, bookmarkId })
+                          }
+                          onEditBookmark={(bookmarkId) =>
+                            setWorkspaceDialog({ type: 'edit-bookmark', groupId: group.id, bookmarkId })
+                          }
+                        />
+                      ))}
+                    </SortableContext>
                   </div>
                 )}
               </div>
@@ -1786,10 +1664,7 @@ function App() {
 type GroupSectionProps = {
   activeSpaceId: string
   group: Group
-  index: number
   spaces: Space[]
-  activeDragItem: ActiveDragItem | null
-  dragTarget: DropTarget | null
   onDelete: () => void
   onMoveToSpace: (spaceId: string) => void
   onOpen: () => void
@@ -1800,7 +1675,6 @@ type GroupSectionProps = {
 }
 
 type SpaceCardProps = {
-  index: number
   isActive: boolean
   isDeletingDisabled: boolean
   isMenuOpen: boolean
@@ -1812,7 +1686,6 @@ type SpaceCardProps = {
 }
 
 function SpaceCard({
-  index,
   isActive,
   isDeletingDisabled,
   isMenuOpen,
@@ -1824,50 +1697,26 @@ function SpaceCard({
 }: SpaceCardProps) {
   const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
 
-  const { setNodeRef: setDroppableNodeRef, isOver } = useDroppable({
-    id: `space:${space.id}`,
-    data: {
-      type: 'space-target',
-      index,
-    },
-  })
-
   const {
     attributes,
-    listeners,
-    setNodeRef: setDraggableNodeRef,
-    transform,
     isDragging,
-  } = useDraggable({
-    id: `space-drag:${space.id}`,
+    isOver,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+  } = useSortable({
+    id: spaceSortableId(space.id),
     data: {
       type: 'space',
+      spaceId: space.id,
       space,
-      index,
     },
   })
 
-  const style = transform
-    ? {
-        transform: isDragging ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
-      }
-    : undefined
-
-  const setNodeRef = (node: HTMLElement | null) => {
-    setDroppableNodeRef(node)
-    setDraggableNodeRef(node)
-  }
-
-  if (isDragging) {
-    return (
-      <div
-        ref={setNodeRef}
-        style={style}
-        className="drag-slot-snap drag-placeholder-pulse my-1 rounded-md border border-dashed border-[var(--accent)] px-2 py-1 text-center text-[11px] font-semibold text-[var(--accent)]"
-      >
-        移动空间「{space.name}」
-      </div>
-    )
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
   }
 
   return (
@@ -1879,8 +1728,8 @@ function SpaceCard({
         'group relative rounded-md transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
         isActive ? 'bg-[var(--surface)] shadow-[var(--card-shadow)]' : '',
         !isActive ? '[@media(hover:hover)]:hover:bg-white/70' : '',
-        isOver ? 'drag-target-snap bg-white/80 shadow-[var(--card-shadow)]' : '',
-        isDragging ? 'opacity-20' : '',
+        isOver ? 'bg-white/80 shadow-[var(--card-shadow)]' : '',
+        isDragging ? 'z-20 opacity-25' : '',
       )}
     >
       <button
@@ -2127,10 +1976,7 @@ function WorkspaceSettingsMenu({
 function GroupSection({
   activeSpaceId,
   group,
-  index,
   spaces,
-  activeDragItem,
-  dragTarget,
   onDelete,
   onMoveToSpace,
   onOpen,
@@ -2141,67 +1987,36 @@ function GroupSection({
 }: GroupSectionProps) {
   const [isEditingName, setIsEditingName] = useState(false)
 
-  const { setNodeRef: setGroupDropNodeRef, isOver: isGroupOver } = useDroppable({
-    id: `group-order:${group.id}`,
-    data: {
-      type: 'group-order-target',
-      index,
-    },
-  })
-
   const {
     attributes,
+    isDragging,
+    isOver: isGroupOver,
     listeners,
     setActivatorNodeRef,
-    setNodeRef: setGroupDragNodeRef,
+    setNodeRef: setGroupNodeRef,
     transform,
-    isDragging,
-  } = useDraggable({
-    id: `group-drag:${group.id}`,
+    transition,
+  } = useSortable({
+    id: groupSortableId(group.id),
     data: {
       type: 'group',
+      groupId: group.id,
       group,
-      index,
     },
   })
 
-  const { setNodeRef, isOver } = useDroppable({
-    id: `group:${group.id}`,
+  const { setNodeRef: setGroupDropNodeRef, isOver: isGroupDropOver } = useDroppable({
+    id: groupDropId(group.id),
     data: {
-      type: 'group-target',
+      type: 'group-drop',
       groupId: group.id,
-      index,
     },
   })
-  const previewItems = buildPreviewItems(group, activeDragItem, dragTarget)
-  const isCollectingIntoGroup =
-    activeDragItem?.type === 'browser-tab' && dragTarget?.groupId === group.id
-  const isMovingSavedTabIntoGroup =
-    activeDragItem?.type === 'saved-tab' && dragTarget?.groupId === group.id
-  const isReceivingSavedTab = isCollectingIntoGroup || isMovingSavedTabIntoGroup
   const targetSpaces = spaces.filter((space) => space.id !== activeSpaceId)
 
-  const style = transform
-    ? {
-        transform: isDragging ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
-      }
-    : undefined
-
-  const setGroupNodeRef = (node: HTMLElement | null) => {
-    setGroupDropNodeRef(node)
-    setGroupDragNodeRef(node)
-  }
-
-  if (isDragging) {
-    return (
-      <div
-        ref={setGroupNodeRef}
-        style={style}
-        className="drag-slot-snap drag-placeholder-pulse my-2 rounded-md border border-dashed border-[var(--accent)] p-3 text-center text-[12px] font-semibold text-[var(--accent)]"
-      >
-        移动分组「{group.name}」
-      </div>
-    )
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
   }
 
   return (
@@ -2209,10 +2024,9 @@ function GroupSection({
       ref={setGroupNodeRef}
       style={style}
       className={clsx(
-        'group/group-section border-b border-black/6 pb-2.5 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] last:border-b-0',
-        isGroupOver ? 'drag-target-snap bg-[var(--surface-muted)]/55 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)]' : '',
-        isReceivingSavedTab ? 'bg-[var(--accent-soft)]/50 shadow-[inset_0_0_0_1px_var(--accent)] animate-[pulse_1.5s_infinite_ease-in-out]' : '',
-        isDragging ? 'opacity-20' : '',
+        'group/group-section relative border-b border-black/6 pb-2.5 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] last:border-b-0',
+        isGroupOver ? 'bg-[var(--surface-muted)]/55 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)]' : '',
+        isDragging ? 'z-10 opacity-25' : '',
       )}
     >
       <div
@@ -2275,34 +2089,33 @@ function GroupSection({
       >
         <div className="min-h-0 overflow-hidden">
           <div
-            ref={setNodeRef}
+            ref={setGroupDropNodeRef}
             className={clsx(
               'rounded-md p-1 transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
-              isOver || isReceivingSavedTab ? 'bg-[var(--panel)] shadow-[inset_0_0_0_1px_rgba(39,118,84,0.14)]' : '',
+              isGroupDropOver ? 'bg-[var(--accent-soft)] shadow-[inset_0_0_0_1px_var(--accent)]' : '',
             )}
           >
-            {previewItems.length === 0 ? (
+            {group.items.length === 0 ? (
               <div className="flex min-h-[56px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] text-[12px] text-[var(--muted)]">
                 把右侧标签拖到这里
               </div>
             ) : (
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-1.5">
-                {previewItems.map((item, index) =>
-                  item.id === '__preview__' ? (
-                    <PreviewBookmarkCard key={`${group.id}-preview-${index}`} bookmark={item} />
-                  ) : (
+              <SortableContext
+                items={group.items.map((item) => savedTabSortableId(item.id))}
+                strategy={rectSortingStrategy}
+              >
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-1.5">
+                  {group.items.map((item) => (
                     <BookmarkDropTargetCard
                       key={item.id}
                       bookmark={item}
                       groupId={group.id}
-                      groupIndex={index}
-                      index={getOriginalBookmarkIndex(group, item)}
                       onDelete={() => onDeleteBookmark(item.id)}
                       onEdit={() => onEditBookmark(item.id)}
                     />
-                  ),
-                )}
-              </div>
+                  ))}
+                </div>
+              </SortableContext>
             )}
           </div>
         </div>
@@ -2614,46 +2427,41 @@ function GroupDragPreviewCard({ group }: { group: Group }) {
 type BookmarkDropTargetCardProps = {
   bookmark: Group['items'][number]
   groupId: string
-  groupIndex: number
-  index: number
   onDelete: () => void
   onEdit: () => void
 }
 
-function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete, onEdit }: BookmarkDropTargetCardProps) {
+function BookmarkDropTargetCard({
+  bookmark,
+  groupId,
+  onDelete,
+  onEdit,
+}: BookmarkDropTargetCardProps) {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
-  const { setNodeRef: setDroppableNodeRef, isOver } = useDroppable({
-    id: `bookmark:${bookmark.id}`,
-    data: {
-      type: 'bookmark-target',
-      groupId,
-      groupIndex,
-      index,
-    },
-  })
 
   const {
-    listeners,
-    setNodeRef: setDraggableNodeRef,
-    transform,
     isDragging,
-  } = useDraggable({
-    id: `saved-tab:${bookmark.id}`,
+    isOver,
+    listeners,
+    setNodeRef: setSortableNodeRef,
+    transform,
+    transition,
+  } = useSortable({
+    id: savedTabSortableId(bookmark.id),
     data: {
       type: 'saved-tab',
+      bookmarkId: bookmark.id,
       bookmark,
       groupId,
-      index,
     },
   })
 
-  const style = transform
-    ? {
-        transform: isDragging ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
-      }
-    : undefined
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  }
 
   const openMenu = () => {
     const rect = buttonRef.current?.getBoundingClientRect()
@@ -2704,11 +2512,13 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
     }
   }, [menuPosition])
 
-  const setNodeRef = (node: HTMLDivElement | null) => {
-    rootRef.current = node
-    setDroppableNodeRef(node)
-    setDraggableNodeRef(node)
-  }
+  const setNodeRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      rootRef.current = node
+      setSortableNodeRef(node)
+    },
+    [setSortableNodeRef],
+  )
 
   return (
     <div
@@ -2716,7 +2526,7 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
       style={style}
       className={clsx(
         'group relative cursor-grab touch-manipulation transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing rounded-md',
-        isOver ? 'drag-target-snap opacity-85' : '',
+        isOver ? 'opacity-85' : '',
         isDragging ? 'opacity-20 border border-dashed border-[var(--accent)] bg-transparent shadow-none' : '',
       )}
       {...listeners}
@@ -2790,25 +2600,6 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
     </div>
   )
 }
-
-function PreviewBookmarkCard({ bookmark }: { bookmark: Group['items'][number] }) {
-  return (
-    <div className="drag-slot-snap drag-placeholder-pulse min-h-[34px] rounded-md border border-dashed border-[var(--accent)] p-0.5 transition-all duration-200">
-      <div className="flex h-full items-center gap-1.5 rounded-[5px] bg-white/60 px-2 text-left">
-        <SiteIcon
-          src={bookmark.icon}
-          fallbackSrc={faviconFromUrl(bookmark.url)}
-          label={bookmark.name}
-        />
-        <span className="min-w-0 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
-          {bookmark.name}
-        </span>
-      </div>
-    </div>
-  )
-}
-
-
 
 type ComposerProps = {
   autoFocus?: boolean
@@ -3363,192 +3154,51 @@ function formatDateForFileName(date: Date) {
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
 }
 
-function buildPreviewItems(
-  group: Group,
-  activeDragItem: ActiveDragItem | null,
-  dragTarget: DropTarget | null,
-) {
-  if (!activeDragItem || !dragTarget) {
-    return group.items
-  }
-
-  if (activeDragItem.type === 'browser-tab') {
-    if (dragTarget.groupId !== group.id) {
-      return group.items
-    }
-
-    return insertPreviewItem(group.items, createBookmarkFromTab(activeDragItem.tab), dragTarget.index)
-  }
-
-  if (activeDragItem.type !== 'saved-tab') {
-    return group.items
-  }
-
-  if (dragTarget.groupId !== group.id) {
-    return group.items
-  }
-
-  if (group.id !== activeDragItem.groupId) {
-    return insertPreviewItem(group.items, activeDragItem.bookmark, dragTarget.index)
-  }
-
-  return movePreviewItem(group.items, activeDragItem.bookmark.id, getAdjustedDropIndex(activeDragItem, dragTarget))
+function spaceSortableId(spaceId: string) {
+  return `space:${spaceId}`
 }
 
-function getSortedGroups(
-  groups: Group[],
-  activeDragItem: ActiveDragItem | null,
-  groupDragTarget: GroupDropTarget | null,
-): Group[] {
-  if (!activeDragItem || activeDragItem.type !== 'group' || !groupDragTarget) {
-    return groups
-  }
-
-  const activeGroup = activeDragItem.group
-  const activeIndex = activeDragItem.index
-  const targetIndex = groupDragTarget.index
-
-  const filtered = groups.filter((g) => g.id !== activeGroup.id)
-  const adjustedTargetIndex = activeIndex < targetIndex ? Math.max(0, targetIndex - 1) : targetIndex
-
-  const result = [...filtered]
-  result.splice(adjustedTargetIndex, 0, activeGroup)
-  return result
+function groupSortableId(groupId: string) {
+  return `group:${groupId}`
 }
 
-function getSortedSpaces(
-  spaces: Space[],
-  activeDragItem: ActiveDragItem | null,
-  spaceDragTarget: SpaceDropTarget | null,
-): Space[] {
-  if (!activeDragItem || activeDragItem.type !== 'space' || !spaceDragTarget) {
-    return spaces
-  }
-
-  const activeSpace = activeDragItem.space
-  const activeIndex = activeDragItem.index
-  const targetIndex = spaceDragTarget.index
-
-  const filtered = spaces.filter((s) => s.id !== activeSpace.id)
-  const adjustedTargetIndex = activeIndex < targetIndex ? Math.max(0, targetIndex - 1) : targetIndex
-
-  const result = [...filtered]
-  result.splice(adjustedTargetIndex, 0, activeSpace)
-  return result
+function savedTabSortableId(bookmarkId: string) {
+  return `saved-tab:${bookmarkId}`
 }
 
-function resolveSpaceDropTarget(
-  workspace: WorkspaceState,
-  data: Record<string, unknown> | undefined,
-  targetRect?: ClientRect,
-  activeRect?: ClientRect | null,
-): SpaceDropTarget | null {
-  if (!data) {
-    return null
-  }
-
-  if (data.type !== 'space-target') {
-    return null
-  }
-
-  const index = Number(data.index)
-  const dropIndex = getDirectionalDropIndex(index, targetRect, activeRect, 'vertical')
-
-  return {
-    index: Math.max(0, Math.min(dropIndex, workspace.spaces.length)),
-  }
+function groupDropId(groupId: string) {
+  return `group-drop:${groupId}`
 }
 
-function resolveGroupDropTarget(
+function getBookmarkApiSortIndex(sourceIndex: number, targetIndex: number) {
+  return sourceIndex < targetIndex ? targetIndex + 1 : targetIndex
+}
+
+function resolveSortableBookmarkTarget(
   activeSpace: Space,
   data: Record<string, unknown> | undefined,
-  targetRect?: ClientRect,
-  activeRect?: ClientRect | null,
-): GroupDropTarget | null {
+): { groupId: string; index: number } | null {
   if (!data) {
     return null
   }
 
-  if (data.type !== 'group-order-target' && data.type !== 'group-target' && data.type !== 'bookmark-target') {
-    return null
+  if (data.type === 'saved-tab') {
+    const groupId = String(data.groupId)
+    const bookmarkId = String(data.bookmarkId)
+    const group = activeSpace.groups.find((entry) => entry.id === groupId)
+    const index = group?.items.findIndex((item) => item.id === bookmarkId) ?? -1
+
+    return index === -1 ? null : { groupId, index }
   }
 
-  const index = data.type === 'bookmark-target' ? Number(data.groupIndex) : Number(data.index)
-  const dropIndex = getDirectionalDropIndex(index, targetRect, activeRect, 'vertical')
-
-  return {
-    index: Math.max(0, Math.min(dropIndex, activeSpace.groups.length)),
-  }
-}
-
-function resolveDropTarget(
-  activeSpace: Space,
-  data: Record<string, unknown> | undefined,
-  targetRect?: ClientRect,
-  activeRect?: ClientRect | null,
-): DropTarget | null {
-  if (!data) {
-    return null
-  }
-
-  if (data.type === 'bookmark-target') {
-    const targetIndex = Number(data.index)
-
-    return {
-      groupId: String(data.groupId),
-      index: getDirectionalDropIndex(targetIndex, targetRect, activeRect, 'grid'),
-    }
-  }
-
-  if (data.type === 'group-target') {
+  if (data.type === 'group-drop') {
     const groupId = String(data.groupId)
     const group = activeSpace.groups.find((entry) => entry.id === groupId)
 
-    return {
-      groupId,
-      index: group?.items.length ?? 0,
-    }
+    return group ? { groupId, index: group.items.length } : null
   }
 
   return null
-}
-
-function getActiveDragRect(event: DragOverEvent | DragEndEvent) {
-  return event.active.rect.current.translated ?? event.active.rect.current.initial
-}
-
-function getDirectionalDropIndex(
-  index: number,
-  targetRect: ClientRect | undefined,
-  activeRect: ClientRect | null | undefined,
-  layout: 'grid' | 'vertical',
-) {
-  if (!Number.isFinite(index) || !targetRect || !activeRect) {
-    return index
-  }
-
-  const activeCenterX = activeRect.left + activeRect.width / 2
-  const activeCenterY = activeRect.top + activeRect.height / 2
-  const targetCenterX = targetRect.left + targetRect.width / 2
-  const targetCenterY = targetRect.top + targetRect.height / 2
-
-  if (layout === 'grid' && Math.abs(activeCenterX - targetCenterX) > targetRect.width * 0.18) {
-    return activeCenterX > targetCenterX ? index + 1 : index
-  }
-
-  return activeCenterY > targetCenterY ? index + 1 : index
-}
-
-function getAdjustedDropIndex(activeDragItem: ActiveDragItem, target: DropTarget) {
-  if (
-    activeDragItem.type === 'saved-tab' &&
-    activeDragItem.groupId === target.groupId &&
-    activeDragItem.index < target.index
-  ) {
-    return target.index - 1
-  }
-
-  return target.index
 }
 
 function insertBookmark(
@@ -3587,23 +3237,24 @@ function insertBookmark(
   }
 }
 
-function moveSavedTab(
+function moveSavedTabToIndex(
   workspace: WorkspaceState,
   spaceId: string,
-  activeDragItem: Extract<ActiveDragItem, { type: 'saved-tab' }>,
-  target: DropTarget,
+  bookmarkId: string,
+  sourceGroupId: string,
+  targetGroupId: string,
+  targetIndex: number,
 ) {
   const sourceSpace = workspace.spaces.find((space) => space.id === spaceId)
-  const sourceGroup = sourceSpace?.groups.find((group) => group.id === activeDragItem.groupId)
-  const sourceItem = sourceGroup?.items.find((item) => item.id === activeDragItem.bookmark.id)
+  const sourceGroup = sourceSpace?.groups.find((group) => group.id === sourceGroupId)
+  const sourceIndex = sourceGroup?.items.findIndex((item) => item.id === bookmarkId) ?? -1
+  const sourceItem = sourceGroup?.items[sourceIndex]
 
-  if (!sourceItem) {
+  if (!sourceItem || sourceIndex === -1) {
     return workspace
   }
 
-  const insertionIndex = Math.max(0, getAdjustedDropIndex(activeDragItem, target))
-
-  if (activeDragItem.groupId === target.groupId && insertionIndex === activeDragItem.index) {
+  if (sourceGroupId === targetGroupId && sourceIndex === targetIndex) {
     return workspace
   }
 
@@ -3614,11 +3265,29 @@ function moveSavedTab(
         return space
       }
 
+      if (sourceGroupId === targetGroupId) {
+        return {
+          ...space,
+          groups: space.groups.map((group) =>
+            group.id === sourceGroupId
+              ? {
+                  ...group,
+                  items: arrayMove(
+                    group.items,
+                    sourceIndex,
+                    Math.max(0, Math.min(targetIndex, group.items.length - 1)),
+                  ),
+                }
+              : group,
+          ),
+        }
+      }
+
       const groupsWithoutSource = space.groups.map((group) =>
-        group.id === activeDragItem.groupId
+        group.id === sourceGroupId
           ? {
               ...group,
-              items: group.items.filter((item) => item.id !== activeDragItem.bookmark.id),
+              items: group.items.filter((item) => item.id !== bookmarkId),
             }
           : group,
       )
@@ -3626,12 +3295,12 @@ function moveSavedTab(
       return {
         ...space,
         groups: groupsWithoutSource.map((group) => {
-          if (group.id !== target.groupId) {
+          if (group.id !== targetGroupId) {
             return group
           }
 
           const nextItems = [...group.items]
-          nextItems.splice(Math.min(insertionIndex, nextItems.length), 0, sourceItem)
+          nextItems.splice(Math.max(0, Math.min(targetIndex, nextItems.length)), 0, sourceItem)
 
           return {
             ...group,
@@ -3660,41 +3329,29 @@ function expandGroupInWorkspace(workspace: WorkspaceState, spaceId: string, grou
   }
 }
 
-function moveSpace(
+function moveSpaceToIndex(
   workspace: WorkspaceState,
-  activeDragItem: Extract<ActiveDragItem, { type: 'space' }>,
-  target: SpaceDropTarget,
+  spaceId: string,
+  targetIndex: number,
 ) {
-  const nextIndex =
-    activeDragItem.index < target.index ? Math.max(0, target.index - 1) : target.index
+  const sourceIndex = workspace.spaces.findIndex((space) => space.id === spaceId)
 
-  if (nextIndex === activeDragItem.index) {
+  if (sourceIndex === -1 || sourceIndex === targetIndex) {
     return workspace
   }
-
-  const nextSpaces = [...workspace.spaces]
-  const [movedSpace] = nextSpaces.splice(activeDragItem.index, 1)
-  nextSpaces.splice(nextIndex, 0, movedSpace)
 
   return {
     ...workspace,
-    spaces: nextSpaces,
+    spaces: arrayMove(workspace.spaces, sourceIndex, targetIndex),
   }
 }
 
-function moveGroupWithinSpace(
+function moveGroupToIndex(
   workspace: WorkspaceState,
   spaceId: string,
-  activeDragItem: Extract<ActiveDragItem, { type: 'group' }>,
-  target: GroupDropTarget,
+  groupId: string,
+  targetIndex: number,
 ) {
-  const nextIndex =
-    activeDragItem.index < target.index ? Math.max(0, target.index - 1) : target.index
-
-  if (nextIndex === activeDragItem.index) {
-    return workspace
-  }
-
   return {
     ...workspace,
     spaces: workspace.spaces.map((space) => {
@@ -3702,18 +3359,14 @@ function moveGroupWithinSpace(
         return space
       }
 
-      const nextGroups = [...space.groups]
-      const [movedGroup] = nextGroups.splice(activeDragItem.index, 1)
-
-      if (!movedGroup) {
+      const sourceIndex = space.groups.findIndex((group) => group.id === groupId)
+      if (sourceIndex === -1 || sourceIndex === targetIndex) {
         return space
       }
 
-      nextGroups.splice(nextIndex, 0, movedGroup)
-
       return {
         ...space,
-        groups: nextGroups,
+        groups: arrayMove(space.groups, sourceIndex, targetIndex),
       }
     }),
   }
@@ -3756,38 +3409,6 @@ function moveGroupToSpace(
       return space
     }),
   }
-}
-
-function insertPreviewItem(items: Group['items'], bookmark: Bookmark, index: number) {
-  const previewBookmark = {
-    ...bookmark,
-    id: '__preview__',
-  }
-
-  const nextItems = [...items]
-  const insertionIndex = Math.max(0, Math.min(index, nextItems.length))
-  nextItems.splice(insertionIndex, 0, previewBookmark)
-
-  return nextItems
-}
-
-function movePreviewItem(items: Group['items'], bookmarkId: string, index: number) {
-  const sourceIndex = items.findIndex((item) => item.id === bookmarkId)
-  if (sourceIndex === -1) {
-    return items
-  }
-
-  const nextItems = [...items]
-  const [item] = nextItems.splice(sourceIndex, 1)
-  nextItems.splice(Math.max(0, Math.min(index, nextItems.length)), 0, item)
-
-  return nextItems
-}
-
-function getOriginalBookmarkIndex(group: Group, bookmark: Bookmark) {
-  const index = group.items.findIndex((item) => item.id === bookmark.id)
-
-  return index === -1 ? group.items.length : index
 }
 
 function getGroupName(space: Space, groupId: string) {
