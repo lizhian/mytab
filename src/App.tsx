@@ -56,6 +56,7 @@ import {
   addBookmarkToGroup,
   addGroupToBookmarks,
   addSpaceToBookmarks,
+  cacheBrowserTabFavicons,
   createBookmarkFromDraft,
   createBookmarkFromTab,
   exportWorkspaceBackup,
@@ -557,7 +558,11 @@ function App() {
   useEffect(() => {
     const refreshTabs = async () => {
       const tabs = await getOpenTabs()
+      const iconCacheChanged = await cacheBrowserTabFavicons(tabs)
       setBrowserTabs(tabs)
+      if (iconCacheChanged) {
+        await reloadWorkspace()
+      }
     }
 
     void refreshTabs()
@@ -572,7 +577,7 @@ function App() {
       unsubscribe()
       window.removeEventListener('focus', refreshTabs)
     }
-  }, [])
+  }, [reloadWorkspace])
 
   useEffect(() => {
     if (!spaceMenuOpenId) {

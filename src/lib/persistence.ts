@@ -157,7 +157,7 @@ export async function addBookmarkToGroup(groupId: string, bookmark: Bookmark, in
     index,
   })
 
-  await cacheBookmarkIcon(node.id, bookmark.url, bookmark.icon)
+  await cacheBookmarkIcon(bookmark.url, bookmark.icon)
 
   return node
 }
@@ -172,16 +172,13 @@ export async function updateBookmarkNodeFromDraft(id: string, draft: BookmarkDra
     title: draft.name.trim() || deriveNameFromUrl(url),
     url,
   })
-  await removeCachedFavicon(id)
 }
 
 export async function removeBookmarkNode(id: string) {
   await removeBookmark(id)
-  await removeCachedFavicon(id)
 }
 
 export async function removeBookmarkTreeNode(id: string) {
-  await removeCachedFaviconsForTree(id)
   await removeBookmarkTree(id)
 }
 
@@ -301,6 +298,47 @@ export function createBookmarkFromTab(tab: BrowserTab): Bookmark {
     url: tab.url,
     icon: tab.favIconUrl || faviconFromUrl(tab.url),
   }
+}
+
+export async function cacheBrowserTabFavicons(tabs: BrowserTab[]) {
+  if (!hasChromeStorage()) {
+    return false
+  }
+
+  const cache = await loadFaviconCache()
+  const nextCache = { ...cache }
+  const seenCacheKeys = new Set<string>()
+  let changed = false
+
+  for (const tab of tabs) {
+    const cacheKey = faviconCacheKey(tab.url)
+    const icon = tab.favIconUrl
+    if (
+      !cacheKey ||
+      seenCacheKeys.has(cacheKey) ||
+      !icon ||
+      icon === faviconFromUrl(tab.url)
+    ) {
+      continue
+    }
+
+    seenCacheKeys.add(cacheKey)
+    if (cache[cacheKey]?.icon === icon) {
+      continue
+    }
+
+    nextCache[cacheKey] = {
+      url: faviconPageUrl(tab.url) ?? tab.url,
+      icon,
+    }
+    changed = true
+  }
+
+  if (changed) {
+    await saveFaviconCache(nextCache)
+  }
+
+  return changed
 }
 
 export function createBookmarkFromDraft(draft: BookmarkDraft): Bookmark {
@@ -541,12 +579,12 @@ async function populateSyncRoot(rootId: string, state: WorkspaceState) {
       })
 
       for (const item of group.items) {
-        const bookmarkNode = await createBookmarkNode({
+        await createBookmarkNode({
           parentId: groupNode.id,
           title: item.name,
           url: item.url,
         })
-        await cacheBookmarkIcon(bookmarkNode.id, item.url, item.icon)
+        await cacheBookmarkIcon(item.url, item.icon)
       }
     }
   }
@@ -788,6 +826,24 @@ function faviconFromUrl(url: string) {
   }
 }
 
+function faviconCacheKey(url: string) {
+  try {
+    const normalized = new URL(url)
+    return normalized.host.toLowerCase() || normalized.protocol.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+function faviconPageUrl(url: string) {
+  try {
+    const normalized = new URL(url)
+    return normalized.origin === 'null' ? normalized.toString() : `${normalized.origin}/`
+  } catch {
+    return undefined
+  }
+}
+
 async function loadFaviconCache(): Promise<FaviconCache> {
   if (!hasChromeStorage()) {
     return {}
@@ -801,12 +857,17 @@ async function loadFaviconCache(): Promise<FaviconCache> {
   }
 
   return Object.fromEntries(
-    Object.entries(cache).flatMap(([id, entry]) => {
+    Object.entries(cache).flatMap(([, entry]) => {
       if (!isRecord(entry) || typeof entry.url !== 'string' || typeof entry.icon !== 'string') {
         return []
       }
 
-      return [[id, { url: entry.url, icon: entry.icon }]]
+      const cacheKey = faviconCacheKey(entry.url)
+      if (!cacheKey) {
+        return []
+      }
+
+      return [[cacheKey, { url: faviconPageUrl(entry.url) ?? entry.url, icon: entry.icon }]]
     }),
   )
 }
@@ -819,46 +880,20 @@ async function saveFaviconCache(cache: FaviconCache) {
   await chrome.storage.local.set({ [FAVICON_CACHE_KEY]: cache })
 }
 
-async function cacheBookmarkIcon(id: string, url: string, icon: string | undefined) {
-  if (!icon || icon === faviconFromUrl(url)) {
+async function cacheBookmarkIcon(url: string, icon: string | undefined) {
+  const cacheKey = faviconCacheKey(url)
+  if (!cacheKey || !icon || icon === faviconFromUrl(url)) {
     return
   }
 
   const cache = await loadFaviconCache()
   await saveFaviconCache({
     ...cache,
-    [id]: {
-      url,
+    [cacheKey]: {
+      url: faviconPageUrl(url) ?? url,
       icon,
     },
   })
-}
-
-async function removeCachedFavicon(id: string) {
-  const cache = await loadFaviconCache()
-
-  if (!cache[id]) {
-    return
-  }
-
-  const nextCache = { ...cache }
-  delete nextCache[id]
-  await saveFaviconCache(nextCache)
-}
-
-async function removeCachedFaviconsForTree(id: string) {
-  const root = await getBookmarkSubTree(id)
-  const cache = await loadFaviconCache()
-  const ids = new Set<string>()
-  const collectIds = (node: chrome.bookmarks.BookmarkTreeNode) => {
-    ids.add(node.id)
-    node.children?.forEach(collectIds)
-  }
-
-  collectIds(root)
-
-  const nextCache = Object.fromEntries(Object.entries(cache).filter(([cachedId]) => !ids.has(cachedId)))
-  await saveFaviconCache(nextCache)
 }
 
 function resolveBookmarkIcon(bookmarkNode: chrome.bookmarks.BookmarkTreeNode, faviconCache: FaviconCache) {
@@ -867,8 +902,9 @@ function resolveBookmarkIcon(bookmarkNode: chrome.bookmarks.BookmarkTreeNode, fa
     return undefined
   }
 
-  const cached = faviconCache[bookmarkNode.id]
-  if (cached?.url === url) {
+  const cacheKey = faviconCacheKey(url)
+  const cached = cacheKey ? faviconCache[cacheKey] : undefined
+  if (cached) {
     return cached.icon
   }
 
