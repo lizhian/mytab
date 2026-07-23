@@ -2100,13 +2100,13 @@ function GroupSection({
       ref={setGroupNodeRef}
       style={style}
       className={clsx(
-        'group/group-section relative rounded-md bg-[var(--group-background)] p-2 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
+        'group/group-section relative rounded-md bg-[var(--group-background)] p-2.5 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
         isGroupOver ? 'shadow-[inset_0_0_0_1px_var(--group-accent)]' : '',
         isDragging ? 'z-10 opacity-25' : '',
       )}
     >
       <div
-        className="sticky top-0 z-20 -mx-2 -mt-2 flex min-h-8 cursor-pointer touch-manipulation items-center justify-between gap-1.5 rounded-t-md bg-[var(--group-background)] px-2 pb-1 pt-2 text-left shadow-[0_1px_0_rgba(55,53,47,0.06)] transition-[background-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--group-label)]"
+        className="sticky top-0 z-20 -mx-2.5 -mt-2.5 flex min-h-8 cursor-pointer touch-manipulation items-center justify-between gap-1.5 rounded-t-md bg-[var(--group-background)] px-2.5 pb-1 pt-2.5 text-left shadow-[0_1px_0_rgba(55,53,47,0.06)] transition-[background-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--group-label)]"
         onClick={onToggle}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -2163,10 +2163,10 @@ function GroupSection({
       <div
         className={clsx(
           'grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]',
-          group.collapsed ? 'grid-rows-[0fr] opacity-60' : 'mt-1.5 grid-rows-[1fr] opacity-100',
+          group.collapsed ? 'grid-rows-[0fr] opacity-60' : 'mt-2 grid-rows-[1fr] opacity-100',
         )}
       >
-        <div className="min-h-0 overflow-hidden">
+        <div className={clsx('min-h-0', group.collapsed ? 'overflow-hidden' : 'overflow-visible')}>
           <div
             ref={setGroupDropNodeRef}
             className={clsx(
@@ -2183,7 +2183,7 @@ function GroupSection({
                 items={group.items.map((item) => savedTabSortableId(item.id))}
                 strategy={rectSortingStrategy}
               >
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-1.5">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2">
                   {group.items.map((item) => (
                     <BookmarkDropTargetCard
                       key={item.id}
@@ -2626,10 +2626,10 @@ function BookmarkDropTargetCard({
         title={bookmark.name}
         draggable={false}
         className={clsx(
-          'flex min-h-[38px] items-center gap-1.5 rounded-md border py-1 pl-2 pr-7 text-left transition-[background-color,border-color,box-shadow,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+          'flex min-h-[34px] items-center gap-1.5 rounded-md py-0.5 pl-1.5 pr-6 text-left transition-[background-color,box-shadow,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
           isDragging
             ? 'opacity-0 pointer-events-none'
-            : 'border-black/10 bg-[var(--surface)] shadow-[0_1px_2px_rgba(15,15,15,0.04)] [@media(hover:hover)]:hover:border-black/14 [@media(hover:hover)]:hover:bg-[var(--surface-muted)] [@media(hover:hover)]:hover:shadow-[0_2px_5px_rgba(15,15,15,0.08)]',
+            : 'bg-[var(--surface)] shadow-[var(--card-shadow)] [@media(hover:hover)]:hover:shadow-[0_2px_6px_rgba(15,15,15,0.10)]',
         )}
       >
         <SiteIcon
@@ -3187,7 +3187,7 @@ function SiteIconImage({
     if (fallbackEmojiEnabled) {
       return (
         <div
-          className="flex size-6 shrink-0 items-center justify-center rounded-md bg-white/75 text-[17px] leading-none outline outline-1 outline-black/6"
+          className="flex size-6 shrink-0 items-center justify-center rounded-md bg-white/75 text-[17px] leading-none"
           aria-label={`${label} 的回退图标`}
         >
           {fallbackEmojiFromLink(fallbackKey)}

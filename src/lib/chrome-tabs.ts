@@ -89,7 +89,13 @@ const toBrowserTab = (tab: chrome.tabs.Tab): BrowserTab => ({
   favIconUrl: tab.favIconUrl,
 })
 
-const isNamedMytab = (tab: chrome.tabs.Tab) => tab.title?.trim().toLowerCase() === 'mytab'
+const isNewTabUrl = (url?: string) => url === 'chrome://newtab/'
+
+const isMytabPage = (tab: chrome.tabs.Tab, extensionBase: string) =>
+  tab.url?.startsWith(extensionBase) ||
+  tab.pendingUrl?.startsWith(extensionBase) ||
+  isNewTabUrl(tab.url) ||
+  isNewTabUrl(tab.pendingUrl)
 
 const getDomainSortKey = (url: string): DomainSortKey => {
   try {
@@ -209,14 +215,20 @@ export async function closeOtherMytabPages(): Promise<void> {
   }
 
   const currentTab = await getCurrentTab()
-  if (typeof currentTab?.id !== 'number' || !isNamedMytab(currentTab)) {
+  const extensionBase = chrome.runtime.getURL('')
+  if (typeof currentTab?.id !== 'number' || !isMytabPage(currentTab, extensionBase)) {
     return
   }
 
   try {
     const tabs = await queryTabs()
     const duplicateTabIds = tabs
-      .filter((tab) => typeof tab.id === 'number' && tab.id !== currentTab.id && isNamedMytab(tab))
+      .filter(
+        (tab) =>
+          typeof tab.id === 'number' &&
+          tab.id !== currentTab.id &&
+          isMytabPage(tab, extensionBase),
+      )
       .map((tab) => tab.id as number)
 
     if (duplicateTabIds.length > 0) {
