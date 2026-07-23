@@ -808,7 +808,7 @@ function deriveNameFromUrl(url: string) {
   }
 }
 
-function faviconFromUrl(url: string) {
+export function faviconFromUrl(url: string) {
   try {
     const normalized = new URL(url)
 

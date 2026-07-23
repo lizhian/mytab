@@ -60,6 +60,7 @@ import {
   createBookmarkFromDraft,
   createBookmarkFromTab,
   exportWorkspaceBackup,
+  faviconFromUrl,
   hasBookmarkSync,
   importWorkspaceBackup,
   loadState,
@@ -2551,7 +2552,7 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
       {...listeners}
       {...attributes}
     >
-      <SiteIcon src={tab.favIconUrl} label={tab.title} />
+      <SiteIcon src={faviconFromUrl(tab.url)} label={tab.title} />
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
         {tab.title}
       </div>
@@ -2563,7 +2564,7 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
 function DragPreviewCard({ tab }: BrowserTabCardProps) {
   return (
     <div className="drag-preview-float flex min-h-[34px] w-[244px] items-center gap-2 rounded-md bg-white/88 backdrop-blur-md px-2 py-1 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
-      <SiteIcon src={tab.favIconUrl} label={tab.title} />
+      <SiteIcon src={faviconFromUrl(tab.url)} label={tab.title} />
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">{tab.title}</div>
     </div>
   )
@@ -2572,7 +2573,11 @@ function DragPreviewCard({ tab }: BrowserTabCardProps) {
 function SavedTabDragPreviewCard({ bookmark }: { bookmark: Bookmark }) {
   return (
     <div className="drag-preview-float flex min-h-[34px] w-[244px] items-center gap-2 rounded-md bg-white/88 backdrop-blur-md px-2 py-1 text-left shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
-      <SiteIcon src={bookmark.icon} label={bookmark.name} />
+      <SiteIcon
+        src={bookmark.icon}
+        fallbackSrc={faviconFromUrl(bookmark.url)}
+        label={bookmark.name}
+      />
       <div className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
         {bookmark.name}
       </div>
@@ -2727,7 +2732,11 @@ function BookmarkDropTargetCard({ bookmark, groupId, groupIndex, index, onDelete
             : 'bg-white shadow-[var(--card-shadow)] outline-black/5 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]',
         )}
       >
-        <SiteIcon src={bookmark.icon} label={bookmark.name} />
+        <SiteIcon
+          src={bookmark.icon}
+          fallbackSrc={faviconFromUrl(bookmark.url)}
+          label={bookmark.name}
+        />
         <span className="min-w-0 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
           {bookmark.name}
         </span>
@@ -2786,7 +2795,11 @@ function PreviewBookmarkCard({ bookmark }: { bookmark: Group['items'][number] })
   return (
     <div className="drag-slot-snap drag-placeholder-pulse min-h-[34px] rounded-md border border-dashed border-[var(--accent)] p-0.5 transition-all duration-200">
       <div className="flex h-full items-center gap-1.5 rounded-[5px] bg-white/60 px-2 text-left">
-        <SiteIcon src={bookmark.icon} label={bookmark.name} />
+        <SiteIcon
+          src={bookmark.icon}
+          fallbackSrc={faviconFromUrl(bookmark.url)}
+          label={bookmark.name}
+        />
         <span className="min-w-0 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
           {bookmark.name}
         </span>
@@ -3244,14 +3257,44 @@ function BookmarkComposer({
   )
 }
 
-function SiteIcon({ src, label }: { src?: string; label: string }) {
-  return <SiteIconImage key={src ?? 'missing'} src={src} label={label} />
+function SiteIcon({
+  src,
+  fallbackSrc,
+  label,
+}: {
+  src?: string
+  fallbackSrc?: string
+  label: string
+}) {
+  const sourceKey = `${src ?? 'missing'}|${fallbackSrc ?? 'missing'}`
+
+  return (
+    <SiteIconImage
+      key={sourceKey}
+      src={src}
+      fallbackSrc={fallbackSrc}
+      label={label}
+    />
+  )
 }
 
-function SiteIconImage({ src, label }: { src?: string; label: string }) {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+function SiteIconImage({
+  src,
+  fallbackSrc,
+  label,
+}: {
+  src?: string
+  fallbackSrc?: string
+  label: string
+}) {
+  const [failedSources, setFailedSources] = useState<string[]>([])
+  const currentSrc = [src, fallbackSrc]
+    .filter((source, index, sources): source is string =>
+      Boolean(source) && sources.indexOf(source) === index,
+    )
+    .find((source) => !failedSources.includes(source))
 
-  if (!src || failedSrc === src) {
+  if (!currentSrc) {
     return (
       <div
         className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--panel)] text-[var(--muted)] outline outline-1 outline-black/6"
@@ -3264,13 +3307,17 @@ function SiteIconImage({ src, label }: { src?: string; label: string }) {
 
   return (
     <img
-      src={src}
+      src={currentSrc}
       alt=""
       width={24}
       height={24}
       className="size-6 shrink-0 rounded-md object-contain"
       loading="lazy"
-      onError={() => setFailedSrc(src)}
+      onError={() => {
+        setFailedSources((current) =>
+          current.includes(currentSrc) ? current : [...current, currentSrc],
+        )
+      }}
     />
   )
 }
