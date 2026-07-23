@@ -2,22 +2,24 @@
 
 :root {
   color-scheme: light;
-  --canvas: oklch(0.979 0.004 95);
-  --sidebar: oklch(0.962 0.005 95);
-  --panel: oklch(0.949 0.006 95);
-  --surface: oklch(0.993 0.002 95);
-  --surface-muted: oklch(0.972 0.004 95);
-  --text: oklch(0.41 0.012 220);
-  --text-strong: oklch(0.23 0.01 220);
-  --muted: oklch(0.57 0.012 220);
-  --accent: oklch(0.57 0.09 168);
-  --accent-soft: oklch(0.96 0.024 168);
+  --canvas: #f7f7f5;
+  --sidebar: #f7f7f5;
+  --panel: #f1f1ef;
+  --surface: #ffffff;
+  --surface-muted: #f7f7f5;
+  --nav-hover: rgba(55, 53, 47, 0.06);
+  --nav-active: rgba(55, 53, 47, 0.09);
+  --text: #5f5e5a;
+  --text-strong: #37352f;
+  --muted: #787774;
+  --accent: #2383e2;
+  --accent-soft: rgba(35, 131, 226, 0.12);
   --card-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    0 4px 12px rgba(15, 23, 42, 0.03);
+    0 1px 2px rgba(15, 15, 15, 0.08),
+    0 1px 3px rgba(15, 15, 15, 0.04);
   --card-shadow-strong:
-    0 4px 16px rgba(15, 23, 42, 0.06),
-    0 16px 36px rgba(15, 23, 42, 0.06);
+    0 4px 16px rgba(15, 15, 15, 0.12),
+    0 12px 32px rgba(15, 15, 15, 0.12);
   font-family:
     ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;

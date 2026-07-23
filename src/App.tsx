@@ -1391,9 +1391,9 @@ function App() {
 
       <div className="h-screen overflow-hidden bg-[var(--canvas)] text-[var(--text)]">
         <div className="grid h-screen min-w-[960px] grid-cols-[200px_1fr_260px] overflow-hidden">
-          <aside className="flex h-screen min-h-0 flex-col overflow-hidden border-r border-black/6 bg-[var(--sidebar)]">
-            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2.5">
-              <h1 className="text-[15px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
+          <aside className="flex h-screen min-h-0 flex-col overflow-hidden bg-[var(--sidebar)]">
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2">
+              <h1 className="text-[14px] font-semibold text-[var(--text-strong)]">
                 空间
               </h1>
               <div className="flex items-center gap-1">
@@ -1473,18 +1473,18 @@ function App() {
             </div>
           </aside>
 
-          <main id="main-content" className="h-screen min-h-0 overflow-hidden bg-[var(--surface)]">
+          <main id="main-content" className="h-screen min-h-0 overflow-hidden border-x border-black/7 bg-[var(--surface)]">
             <div className="flex h-full min-h-0 flex-col overflow-hidden">
-              <header className="shrink-0 border-b border-black/6 px-4 py-2.5">
+              <header className="shrink-0 px-4 py-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <h2 className="truncate text-[20px] font-semibold tracking-[-0.012em] text-[var(--text-strong)] [text-wrap:balance]">
+                    <h2 className="truncate text-[18px] font-semibold text-[var(--text-strong)]">
                       {activeSpace.name}
                     </h2>
-                    <div className="rounded-full bg-[var(--panel)] px-2 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+                    <div className="rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
                       {searchQuery.trim() ? (
                         <>
-                          找到 {filteredGroups.length} 组 / {filteredGroups.reduce((acc, g) => acc + g.items.length, 0)} 个匹配标签
+                          {filteredGroups.length} 组 / {filteredGroups.reduce((acc, g) => acc + g.items.length, 0)} 个标签
                         </>
                       ) : (
                         <>
@@ -1502,7 +1502,7 @@ function App() {
                         placeholder="搜索标签..."
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        className="h-8 w-44 rounded-md border border-black/6 bg-[var(--panel)] pl-8 pr-7 text-[13px] font-medium text-[var(--text-strong)] placeholder-[var(--muted)] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus:w-56 focus:border-[var(--accent)]/55 focus:bg-[var(--surface)] focus:shadow-[var(--card-shadow)] focus:outline-none"
+                        className="h-8 w-40 rounded-md bg-transparent pl-8 pr-7 text-[13px] text-[var(--text-strong)] placeholder-[var(--muted)] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus:w-52 focus:bg-[var(--panel)] focus:outline-none"
                       />
                       {searchQuery ? (
                         <button
@@ -1518,7 +1518,7 @@ function App() {
                     <button
                       type="button"
                       onClick={() => setWorkspaceDialog({ type: 'create-group' })}
-                      className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[var(--panel)] px-2.5 text-[13px] font-medium text-[var(--text-strong)] shadow-[var(--card-shadow)] transition-[background-color,transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[var(--text-strong)] px-2.5 text-[13px] font-medium text-white transition-[background-color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-black"
                     >
                       <FolderPlus className="size-3.5" />
                       新建分组
@@ -1581,13 +1581,13 @@ function App() {
             </div>
           </main>
 
-          <aside className="flex h-screen min-h-0 flex-col overflow-hidden border-l border-black/6 bg-[var(--sidebar)]">
-            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2.5">
-              <h2 className="text-[15px] font-semibold tracking-[-0.012em] text-[var(--text-strong)]">
+          <aside className="flex h-screen min-h-0 flex-col overflow-hidden bg-[var(--sidebar)]">
+            <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2">
+              <h2 className="text-[14px] font-semibold text-[var(--text-strong)]">
                 当前标签
               </h2>
               <div className="flex items-center gap-2">
-                <div className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] text-[var(--muted)] shadow-[var(--card-shadow)] [font-variant-numeric:tabular-nums]">
+                <div className="px-1 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
                   {browserTabCount}
                 </div>
                 <PlainIconButton
@@ -1607,7 +1607,7 @@ function App() {
               </div>
             </div>
 
-            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+            <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
               {browserTabs.length === 0 ? (
                 <div className="flex h-full min-h-[200px] items-center justify-center rounded-md border border-dashed border-black/10 bg-white/60 px-5 text-center text-sm text-[var(--muted)]">
                   当前窗口没有可收纳的网页标签
@@ -1725,10 +1725,10 @@ function SpaceCard({
       style={style}
       data-space-menu-root={space.id}
       className={clsx(
-        'group relative rounded-md transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
-        isActive ? 'bg-[var(--surface)] shadow-[var(--card-shadow)]' : '',
-        !isActive ? '[@media(hover:hover)]:hover:bg-white/70' : '',
-        isOver ? 'bg-white/80 shadow-[var(--card-shadow)]' : '',
+        'group relative rounded-md transition-[opacity,background-color] duration-150 ease-out',
+        isActive ? 'bg-[var(--nav-active)]' : '',
+        !isActive ? '[@media(hover:hover)]:hover:bg-[var(--nav-hover)]' : '',
+        isOver ? 'bg-[var(--nav-active)]' : '',
         isDragging ? 'z-20 opacity-25' : '',
       )}
     >
@@ -1738,14 +1738,14 @@ function SpaceCard({
         {...listeners}
         {...attributes}
         className={clsx(
-          'flex w-[calc(100%-2rem)] cursor-grab touch-manipulation items-center rounded-md px-2.5 py-2 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+          'flex w-[calc(100%-2rem)] cursor-grab touch-manipulation items-center rounded-md px-2 py-1.5 text-left transition-[background-color,color] duration-150 ease-out active:cursor-grabbing active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
           isActive
             ? 'text-[var(--text-strong)]'
             : 'text-[var(--muted)] [@media(hover:hover)]:hover:text-[var(--text-strong)]',
         )}
       >
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] font-medium">{space.name}</div>
+          <div className="truncate text-[14px] font-medium">{space.name}</div>
         </div>
       </button>
 
@@ -2024,13 +2024,13 @@ function GroupSection({
       ref={setGroupNodeRef}
       style={style}
       className={clsx(
-        'group/group-section relative border-b border-black/6 pb-2.5 transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] last:border-b-0',
-        isGroupOver ? 'bg-[var(--surface-muted)]/55 shadow-[inset_0_0_0_1px_rgba(39,118,84,0.08)]' : '',
+        'group/group-section relative transition-[opacity,background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
+        isGroupOver ? 'bg-[var(--surface-muted)] shadow-[inset_0_0_0_1px_var(--accent)]' : '',
         isDragging ? 'z-10 opacity-25' : '',
       )}
     >
       <div
-        className="flex min-h-7 cursor-pointer touch-manipulation items-center justify-between gap-1.5 rounded-md px-1 py-0.5 text-left transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)]"
+        className="flex min-h-8 cursor-pointer touch-manipulation items-center justify-between gap-1.5 rounded-md px-1 py-0.5 text-left transition-[background-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)]"
         onClick={onToggle}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -2061,7 +2061,7 @@ function GroupSection({
               setIsEditingName(false)
             }}
           />
-          <span className="rounded-full bg-[var(--panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+          <span className="px-1.5 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
             {group.items.length}
           </span>
         </div>
@@ -2084,14 +2084,14 @@ function GroupSection({
       <div
         className={clsx(
           'grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]',
-          group.collapsed ? 'grid-rows-[0fr] opacity-60' : 'mt-2 grid-rows-[1fr] opacity-100',
+          group.collapsed ? 'grid-rows-[0fr] opacity-60' : 'mt-1.5 grid-rows-[1fr] opacity-100',
         )}
       >
         <div className="min-h-0 overflow-hidden">
           <div
             ref={setGroupDropNodeRef}
             className={clsx(
-              'rounded-md p-1 transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
+              'rounded-md transition-[background-color,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
               isGroupDropOver ? 'bg-[var(--accent-soft)] shadow-[inset_0_0_0_1px_var(--accent)]' : '',
             )}
           >
@@ -2104,7 +2104,7 @@ function GroupSection({
                 items={group.items.map((item) => savedTabSortableId(item.id))}
                 strategy={rectSortingStrategy}
               >
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-1.5">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-1.5">
                   {group.items.map((item) => (
                     <BookmarkDropTargetCard
                       key={item.id}
@@ -2357,10 +2357,10 @@ function BrowserTabCard({ tab }: BrowserTabCardProps) {
       type="button"
       style={style}
       className={clsx(
-        'flex w-full min-h-[34px] items-center gap-2 rounded-md px-2 py-1 text-left transition-[background-color,box-shadow,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 active:scale-[0.97] touch-manipulation',
+        'flex w-full min-h-[34px] items-center gap-2 rounded-md px-2 py-1 text-left transition-[background-color,opacity] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 active:scale-[0.98] touch-manipulation',
         isDragging
           ? 'cursor-grabbing opacity-20 border border-dashed border-[var(--accent)] bg-transparent shadow-none'
-          : 'cursor-grab bg-white shadow-[var(--card-shadow)] [@media(hover:hover)]:hover:bg-[var(--surface-muted)]',
+          : 'cursor-grab [@media(hover:hover)]:hover:bg-[var(--nav-hover)]',
       )}
       {...listeners}
       {...attributes}
@@ -2536,10 +2536,10 @@ function BookmarkDropTargetCard({
         title={bookmark.name}
         draggable={false}
         className={clsx(
-          'flex min-h-[34px] items-center gap-1.5 rounded-md py-1 pl-2 pr-7 text-left outline outline-1 transition-[background-color,box-shadow,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+          'flex min-h-[38px] items-center gap-1.5 rounded-md border py-1 pl-2 pr-7 text-left transition-[background-color,border-color,box-shadow,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
           isDragging
             ? 'opacity-0 pointer-events-none'
-            : 'bg-white shadow-[var(--card-shadow)] outline-black/5 [@media(hover:hover)]:hover:bg-[var(--surface-muted)]',
+            : 'border-black/10 bg-[var(--surface)] shadow-[0_1px_2px_rgba(15,15,15,0.04)] [@media(hover:hover)]:hover:border-black/14 [@media(hover:hover)]:hover:bg-[var(--surface-muted)] [@media(hover:hover)]:hover:shadow-[0_2px_5px_rgba(15,15,15,0.08)]',
         )}
       >
         <SiteIcon
