@@ -1035,19 +1035,34 @@ function App() {
     }
   }
 
-  const handleUpdateBookmark = async (groupId: string, bookmarkId: string, draft: BookmarkDraft) => {
-    if (!activeSpace) {
+  const handleUpdateBookmark = async (
+    sourceSpaceId: string,
+    sourceGroupId: string,
+    bookmarkId: string,
+    draft: BookmarkDraft,
+    targetSpaceId: string,
+    targetGroupId: string,
+  ) => {
+    if (!workspace) {
       return
     }
 
-    const bookmark = findBookmark(activeSpace, groupId, bookmarkId)?.bookmark
-    if (!bookmark) {
+    const sourceSpace = findSpace(workspace, sourceSpaceId)
+    const targetSpace = findSpace(workspace, targetSpaceId)
+    const bookmark = sourceSpace
+      ? findBookmark(sourceSpace, sourceGroupId, bookmarkId)?.bookmark
+      : null
+    const targetGroup = targetSpace ? findGroup(targetSpace, targetGroupId) : null
+    if (!bookmark || !targetGroup) {
       return
     }
 
     try {
       if (hasBookmarkSync()) {
         await updateBookmarkNodeFromDraft(bookmarkId, draft)
+        if (sourceGroupId !== targetGroupId) {
+          await moveBookmarkNode(bookmarkId, targetGroupId, targetGroup.items.length)
+        }
         await reloadWorkspace()
         setWorkspaceDialog(null)
         return
@@ -1060,24 +1075,14 @@ function App() {
           return current
         }
 
-        return {
-          ...current,
-          spaces: current.spaces.map((space) =>
-            space.id === current.activeSpaceId
-              ? {
-                  ...space,
-                  groups: space.groups.map((group) =>
-                    group.id === groupId
-                      ? {
-                          ...group,
-                          items: group.items.map((item) => (item.id === bookmarkId ? nextBookmark : item)),
-                        }
-                      : group,
-                  ),
-                }
-              : space,
-          ),
-        }
+        return updateAndRelocateBookmark(
+          current,
+          sourceSpaceId,
+          sourceGroupId,
+          targetSpaceId,
+          targetGroupId,
+          nextBookmark,
+        )
       })
 
       setWorkspaceDialog(null)
@@ -1611,9 +1616,6 @@ function App() {
                           onOpen={() => handleOpenGroup(group)}
                           onRename={(name) => handleRenameGroup(group.id, name)}
                           onToggle={() => toggleGroup(group.id)}
-                          onDeleteBookmark={(bookmarkId) =>
-                            setWorkspaceDialog({ type: 'delete-bookmark', groupId: group.id, bookmarkId })
-                          }
                           onEditBookmark={(bookmarkId) =>
                             setWorkspaceDialog({ type: 'edit-bookmark', groupId: group.id, bookmarkId })
                           }
@@ -1693,6 +1695,9 @@ function App() {
           onAddSpace={handleAddSpace}
           onClose={() => setWorkspaceDialog(null)}
           onDeleteBookmark={handleRemoveBookmark}
+          onRequestDeleteBookmark={(groupId, bookmarkId) =>
+            setWorkspaceDialog({ type: 'delete-bookmark', groupId, bookmarkId })
+          }
           onDeleteGroup={handleDeleteGroup}
           onDeleteSpace={handleDeleteSpace}
           onSaveS3SyncSettings={handleSaveS3SyncSettings}
@@ -1716,7 +1721,6 @@ type GroupSectionProps = {
   onOpen: () => void
   onRename: (name: string) => void
   onToggle: () => void
-  onDeleteBookmark: (bookmarkId: string) => void
   onEditBookmark: (bookmarkId: string) => void
 }
 
@@ -2057,7 +2061,6 @@ function GroupSection({
   onOpen,
   onRename,
   onToggle,
-  onDeleteBookmark,
   onEditBookmark,
 }: GroupSectionProps) {
   const [isEditingName, setIsEditingName] = useState(false)
@@ -2189,7 +2192,6 @@ function GroupSection({
                       key={item.id}
                       bookmark={item}
                       groupId={group.id}
-                      onDelete={() => onDeleteBookmark(item.id)}
                       onEdit={() => onEditBookmark(item.id)}
                     />
                   ))}
@@ -2517,19 +2519,15 @@ function GroupDragPreviewCard({ group }: { group: Group }) {
 type BookmarkDropTargetCardProps = {
   bookmark: Group['items'][number]
   groupId: string
-  onDelete: () => void
   onEdit: () => void
 }
 
 function BookmarkDropTargetCard({
   bookmark,
   groupId,
-  onDelete,
   onEdit,
 }: BookmarkDropTargetCardProps) {
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
 
   const {
     isDragging,
@@ -2552,55 +2550,6 @@ function BookmarkDropTargetCard({
     transform: CSS.Transform.toString(transform),
     transition,
   }
-
-  const openMenu = () => {
-    const rect = buttonRef.current?.getBoundingClientRect()
-    if (!rect) {
-      return
-    }
-
-    setMenuPosition({
-      left: Math.min(rect.right + 6, window.innerWidth - 124),
-      top: Math.min(Math.max(8, rect.top - 4), window.innerHeight - 92),
-    })
-  }
-
-  const toggleMenu = () => {
-    if (menuPosition) {
-      setMenuPosition(null)
-      return
-    }
-
-    openMenu()
-  }
-
-  useEffect(() => {
-    if (!menuPosition) {
-      return
-    }
-
-    const handlePointerDown = (event: MouseEvent) => {
-      if (event.target instanceof Node && rootRef.current?.contains(event.target)) {
-        return
-      }
-
-      setMenuPosition(null)
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setMenuPosition(null)
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [menuPosition])
 
   const setNodeRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -2645,49 +2594,19 @@ function BookmarkDropTargetCard({
 
       {!isDragging && (
         <button
-          ref={buttonRef}
           type="button"
           aria-label={`${bookmark.name} 设置`}
           onClick={(event) => {
             event.preventDefault()
             event.stopPropagation()
-            toggleMenu()
+            onEdit()
           }}
           onPointerDown={(event) => event.stopPropagation()}
-          className={clsx(
-            'absolute right-1 top-1/2 z-30 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]',
-            menuPosition ? 'opacity-100' : '',
-          )}
+          className="absolute right-1 top-1/2 z-30 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
         >
           <MoreHorizontal className="size-3" />
         </button>
       )}
-
-      {menuPosition ? (
-        <div
-          style={{ left: menuPosition.left, top: menuPosition.top }}
-          className="fixed z-50 w-[6.75rem] rounded-md bg-white p-1 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6"
-          onClick={(event) => event.stopPropagation()}
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          <MenuAction
-            icon={<Pencil className="size-3.5" />}
-            label="编辑"
-            onClick={() => {
-              setMenuPosition(null)
-              onEdit()
-            }}
-          />
-          <MenuAction
-            icon={<Trash2 className="size-3.5" />}
-            label="删除"
-            onClick={() => {
-              setMenuPosition(null)
-              onDelete()
-            }}
-          />
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -2710,11 +2629,19 @@ type WorkspaceDialogModalProps = {
   onAddSpace: (name: string) => void
   onClose: () => void
   onDeleteBookmark: (groupId: string, bookmarkId: string) => void
+  onRequestDeleteBookmark: (groupId: string, bookmarkId: string) => void
   onDeleteGroup: (groupId: string) => void
   onDeleteSpace: (spaceId: string) => void
   onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
   onRenameSpace: (spaceId: string, name: string) => void
-  onUpdateBookmark: (groupId: string, bookmarkId: string, draft: BookmarkDraft) => void
+  onUpdateBookmark: (
+    sourceSpaceId: string,
+    sourceGroupId: string,
+    bookmarkId: string,
+    draft: BookmarkDraft,
+    targetSpaceId: string,
+    targetGroupId: string,
+  ) => void
   s3SyncSettings: S3SyncSettings
   isS3Busy: boolean
 }
@@ -2728,6 +2655,7 @@ function WorkspaceDialogModal({
   onAddSpace,
   onClose,
   onDeleteBookmark,
+  onRequestDeleteBookmark,
   onDeleteGroup,
   onDeleteSpace,
   onSaveS3SyncSettings,
@@ -2794,9 +2722,28 @@ function WorkspaceDialogModal({
           name: editBookmark.bookmark.name,
           url: editBookmark.bookmark.url,
         }}
+        location={{
+          spaces: workspace.spaces,
+          spaceId: activeSpace.id,
+          groupId: editBookmark.group.id,
+        }}
         submitLabel="保存"
         onCancel={onClose}
-        onSubmit={(draft) => onUpdateBookmark(editBookmark.group.id, editBookmark.bookmark.id, draft)}
+        onDelete={() => onRequestDeleteBookmark(editBookmark.group.id, editBookmark.bookmark.id)}
+        onSubmit={(draft, location) => {
+          if (!location) {
+            return
+          }
+
+          onUpdateBookmark(
+            activeSpace.id,
+            editBookmark.group.id,
+            editBookmark.bookmark.id,
+            draft,
+            location.spaceId,
+            location.groupId,
+          )
+        }}
       />
     )
   }
@@ -3086,41 +3033,143 @@ function NameComposer({ autoFocus = false, initialValue = '', onCancel, onSubmit
 
 function BookmarkComposer({
   initialValue,
+  location,
   onCancel,
+  onDelete,
   onSubmit,
   submitLabel = '添加',
 }: {
   initialValue?: BookmarkDraft
+  location?: {
+    spaces: Space[]
+    spaceId: string
+    groupId: string
+  }
   onCancel: () => void
-  onSubmit: (draft: BookmarkDraft) => void
+  onDelete?: () => void
+  onSubmit: (draft: BookmarkDraft, location?: { spaceId: string; groupId: string }) => void
   submitLabel?: string
 }) {
   const [name, setName] = useState(initialValue?.name ?? '')
   const [url, setUrl] = useState(initialValue?.url ?? '')
+  const [selectedSpaceId, setSelectedSpaceId] = useState(location?.spaceId ?? '')
+  const [selectedGroupId, setSelectedGroupId] = useState(location?.groupId ?? '')
+  const selectedSpace = location?.spaces.find((space) => space.id === selectedSpaceId)
+  const hasSelectedGroup = selectedSpace?.groups.some((group) => group.id === selectedGroupId) ?? false
 
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault()
-        onSubmit({ name, url })
+        if (location && !hasSelectedGroup) {
+          return
+        }
+
+        onSubmit(
+          { name, url },
+          location ? { spaceId: selectedSpaceId, groupId: selectedGroupId } : undefined,
+        )
       }}
     >
-      <div className="grid grid-cols-[1fr_1.2fr] gap-2">
-        <input
-          autoFocus
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="标题"
-          className="w-full rounded-md bg-[var(--panel)] px-2.5 py-2 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] focus-visible:shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22)]"
-        />
-        <input
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          placeholder="https://example.com"
-          className="w-full rounded-md bg-[var(--panel)] px-2.5 py-2 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] focus-visible:shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22)]"
-        />
+      <div className="grid gap-2">
+        <label className="grid gap-1">
+          <span className="text-[12px] font-medium text-[var(--muted)]">名称</span>
+          <input
+            autoFocus
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="标签名称"
+            className="w-full rounded-md bg-[var(--panel)] px-2.5 py-2 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] focus-visible:shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22)]"
+          />
+        </label>
+        <label className="grid gap-1">
+          <span className="text-[12px] font-medium text-[var(--muted)]">链接</span>
+          <textarea
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            placeholder="https://example.com"
+            rows={3}
+            className="w-full resize-y rounded-md bg-[var(--panel)] px-2.5 py-2 text-[13px] leading-5 text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] focus-visible:shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22)]"
+          />
+        </label>
       </div>
-      <div className="mt-2.5 flex items-center justify-end gap-1.5">
+      {location ? (
+        <div className="mt-3 grid gap-2.5 border-t border-black/6 pt-3">
+          <div className="grid gap-1.5">
+            <div className="text-[12px] font-medium text-[var(--muted)]">空间</div>
+            <div className="flex flex-wrap gap-1.5">
+              {location.spaces.map((space) => {
+                const isSelected = space.id === selectedSpaceId
+
+                return (
+                  <button
+                    key={space.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setSelectedSpaceId(space.id)
+                      setSelectedGroupId(
+                        space.id === location.spaceId
+                          ? location.groupId
+                          : (space.groups[0]?.id ?? ''),
+                      )
+                    }}
+                    className={clsx(
+                      'min-h-7 rounded-md px-2 text-[12px] transition-[background-color,color,box-shadow,transform] duration-150 active:scale-[0.97]',
+                      isSelected
+                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)] shadow-[inset_0_0_0_1px_rgba(35,131,226,0.22)]'
+                        : 'bg-[var(--panel)] text-[var(--text)] [@media(hover:hover)]:hover:text-[var(--text-strong)]',
+                    )}
+                  >
+                    {space.name}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+          <div className="grid gap-1.5">
+            <div className="text-[12px] font-medium text-[var(--muted)]">便签组</div>
+            {selectedSpace && selectedSpace.groups.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {selectedSpace.groups.map((group) => {
+                  const isSelected = group.id === selectedGroupId
+
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedGroupId(group.id)}
+                      className={clsx(
+                        'min-h-7 rounded-md px-2 text-[12px] transition-[background-color,color,box-shadow,transform] duration-150 active:scale-[0.97]',
+                        isSelected
+                          ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)] shadow-[inset_0_0_0_1px_rgba(35,131,226,0.22)]'
+                          : 'bg-[var(--panel)] text-[var(--text)] [@media(hover:hover)]:hover:text-[var(--text-strong)]',
+                      )}
+                    >
+                      {group.name}
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <div className="text-[12px] leading-7 text-[var(--muted)]">该空间暂无便签组</div>
+            )}
+          </div>
+        </div>
+      ) : null}
+      <div className="mt-2.5 flex items-center gap-1.5">
+        {onDelete ? (
+          <button
+            type="button"
+            onClick={onDelete}
+            className="inline-flex min-h-8 items-center gap-1 rounded-md px-2.5 text-[13px] text-red-600 transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:bg-red-50"
+          >
+            <Trash2 className="size-3.5" />
+            删除
+          </button>
+        ) : null}
+        <div className="flex-1" />
         <button
           type="button"
           onClick={onCancel}
@@ -3130,7 +3179,8 @@ function BookmarkComposer({
         </button>
         <button
           type="submit"
-          className="inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white transition-[transform,filter] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:brightness-[1.03]"
+          disabled={location ? !hasSelectedGroup : false}
+          className="inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white transition-[transform,filter,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-55 [@media(hover:hover)]:hover:brightness-[1.03]"
         >
           {submitLabel}
         </button>
@@ -3458,6 +3508,49 @@ function insertBookmark(
         }),
       }
     }),
+  }
+}
+
+function updateAndRelocateBookmark(
+  workspace: WorkspaceState,
+  sourceSpaceId: string,
+  sourceGroupId: string,
+  targetSpaceId: string,
+  targetGroupId: string,
+  bookmark: Bookmark,
+) {
+  const locationChanged = sourceGroupId !== targetGroupId
+
+  return {
+    ...workspace,
+    spaces: workspace.spaces.map((space) => ({
+      ...space,
+      groups: space.groups.map((group) => {
+        if (!locationChanged && space.id === sourceSpaceId && group.id === sourceGroupId) {
+          return {
+            ...group,
+            items: group.items.map((item) => (item.id === bookmark.id ? bookmark : item)),
+          }
+        }
+
+        if (space.id === sourceSpaceId && group.id === sourceGroupId) {
+          return {
+            ...group,
+            items: group.items.filter((item) => item.id !== bookmark.id),
+          }
+        }
+
+        if (space.id === targetSpaceId && group.id === targetGroupId) {
+          return {
+            ...group,
+            collapsed: false,
+            items: [...group.items, bookmark],
+          }
+        }
+
+        return group
+      }),
+    })),
   }
 }
 
