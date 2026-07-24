@@ -3,6 +3,8 @@ export type Bookmark = {
   name: string
   url: string
   icon?: string
+  click: Record<string, number>
+  total: number
 }
 
 export type Group = {

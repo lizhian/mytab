@@ -1,18 +1,26 @@
 import type { Bookmark, BookmarkDraft, Space, WorkspaceState } from '../types'
 import type { BrowserTab } from './chrome-tabs'
+import {
+  normalizeBookmarkClickStats,
+  normalizeWorkspaceClickStats,
+  type BookmarkClickStats,
+} from './click-stats'
 
 const STORAGE_KEY = 'mytab.workspace.v1'
 const SYNC_SETTINGS_KEY = 'mytab.bookmarkSync.v1'
 const FAVICON_CACHE_KEY = 'mytab.faviconCache.v1'
 const UI_SETTINGS_KEY = 'mytab.uiSettings.v1'
+const CLICK_STATS_KEY = 'mytab.clickStats.v1'
 const SYNC_ROOT_TITLE = 'mytab'
 
 export type UiSettings = {
   fallbackEmoji: boolean
+  frequentSort: boolean
 }
 
 export const defaultUiSettings: UiSettings = {
   fallbackEmoji: false,
+  frequentSort: false,
 }
 
 type WorkspaceBackup = {
@@ -34,6 +42,8 @@ type WorkspaceBackup = {
           title: string
           url: string
           favIconUrl?: string
+          click: Record<string, number>
+          total: number
         }>
       }>
     }
@@ -54,6 +64,8 @@ type FaviconCache = Record<
     icon: string
   }
 >
+
+type BookmarkClickStatsMap = Record<string, BookmarkClickStats>
 
 type SyncRootCandidate = {
   id: string
@@ -101,6 +113,10 @@ export async function loadUiSettings(): Promise<UiSettings> {
         isRecord(stored) && typeof stored.fallbackEmoji === 'boolean' ?
           stored.fallbackEmoji
         : defaultUiSettings.fallbackEmoji,
+      frequentSort:
+        isRecord(stored) && typeof stored.frequentSort === 'boolean' ?
+          stored.frequentSort
+        : defaultUiSettings.frequentSort,
     }
   } catch {
     return defaultUiSettings
@@ -114,6 +130,57 @@ export async function saveUiSettings(settings: UiSettings) {
   }
 
   window.localStorage.setItem(UI_SETTINGS_KEY, JSON.stringify(settings))
+}
+
+async function loadBookmarkClickStats(): Promise<BookmarkClickStatsMap> {
+  try {
+    const stored =
+      hasChromeStorage() ?
+        (await chrome.storage.local.get(CLICK_STATS_KEY))[CLICK_STATS_KEY]
+      : JSON.parse(window.localStorage.getItem(CLICK_STATS_KEY) ?? 'null')
+
+    if (!isRecord(stored)) {
+      return {}
+    }
+
+    return Object.fromEntries(
+      Object.entries(stored).map(([bookmarkId, stats]) => [
+        bookmarkId,
+        normalizeBookmarkClickStats(isRecord(stats) ? stats.click : undefined),
+      ]),
+    )
+  } catch {
+    return {}
+  }
+}
+
+async function saveBookmarkClickStats(stats: BookmarkClickStatsMap) {
+  if (hasChromeStorage()) {
+    await chrome.storage.local.set({ [CLICK_STATS_KEY]: stats })
+    return
+  }
+
+  window.localStorage.setItem(CLICK_STATS_KEY, JSON.stringify(stats))
+}
+
+export async function saveWorkspaceClickStats(workspace: WorkspaceState) {
+  const normalizedWorkspace = normalizeWorkspaceClickStats(workspace)
+  const stats = Object.fromEntries(
+    normalizedWorkspace.spaces.flatMap((space) =>
+      space.groups.flatMap((group) =>
+        group.items.map((bookmark) => [
+          bookmark.id,
+          {
+            click: bookmark.click,
+            total: bookmark.total,
+          },
+        ]),
+      ),
+    ),
+  )
+
+  await saveBookmarkClickStats(stats)
+  return normalizedWorkspace
 }
 
 export const hasBookmarkSync = () =>
@@ -131,7 +198,13 @@ const normalizeState = (input: WorkspaceState | null | undefined): WorkspaceStat
     activeSpaceId,
     spaces: input.spaces.map((space) => ({
       ...space,
-      groups: space.groups ?? [],
+      groups: (space.groups ?? []).map((group) => ({
+        ...group,
+        items: (group.items ?? []).map((bookmark) => ({
+          ...bookmark,
+          ...normalizeBookmarkClickStats(bookmark.click),
+        })),
+      })),
     })),
   }
 }
@@ -193,6 +266,9 @@ export async function addBookmarkToGroup(groupId: string, bookmark: Bookmark, in
     index,
   })
 
+  const clickStats = await loadBookmarkClickStats()
+  clickStats[node.id] = normalizeBookmarkClickStats(bookmark.click)
+  await saveBookmarkClickStats(clickStats)
   await cacheBookmarkIcon(bookmark.url, bookmark.icon)
 
   return node
@@ -212,6 +288,9 @@ export async function updateBookmarkNodeFromDraft(id: string, draft: BookmarkDra
 
 export async function removeBookmarkNode(id: string) {
   await removeBookmark(id)
+  const clickStats = await loadBookmarkClickStats()
+  delete clickStats[id]
+  await saveBookmarkClickStats(clickStats)
 }
 
 export async function removeBookmarkTreeNode(id: string) {
@@ -233,7 +312,7 @@ export async function replaceSyncRootWithWorkspace(state: WorkspaceState) {
   const rootId = await ensureSyncRootId()
   await clearBookmarkFolder(rootId)
   await saveFaviconCache({})
-  await populateSyncRoot(rootId, normalizeState(state))
+  await populateSyncRoot(rootId, normalizeState(state), true)
   await saveSyncSettings({
     ...(await loadSyncSettings()),
     activeSpaceId: undefined,
@@ -269,7 +348,7 @@ export function subscribeToWorkspaceChanges(onChange: () => void) {
 }
 
 export function exportWorkspaceBackup(state: WorkspaceState): WorkspaceBackup {
-  const normalizedState = normalizeState(state)
+  const normalizedState = normalizeWorkspaceClickStats(normalizeState(state))
 
   return {
     version: Date.now(),
@@ -291,6 +370,8 @@ export function exportWorkspaceBackup(state: WorkspaceState): WorkspaceBackup {
               title: item.name,
               url: item.url,
               ...(item.icon ? { favIconUrl: item.icon } : {}),
+              click: item.click,
+              total: item.total,
             })),
           })),
         },
@@ -316,6 +397,8 @@ export function importWorkspaceBackup(input: unknown): WorkspaceState {
           name: tab.title,
           url: tab.url,
           icon: tab.favIconUrl || faviconFromUrl(tab.url),
+          click: tab.click,
+          total: tab.total,
         })),
       })),
     }
@@ -333,6 +416,8 @@ export function createBookmarkFromTab(tab: BrowserTab): Bookmark {
     name: tab.title.trim() || deriveNameFromUrl(tab.url),
     url: tab.url,
     icon: tab.favIconUrl || faviconFromUrl(tab.url),
+    click: {},
+    total: 0,
   }
 }
 
@@ -385,6 +470,8 @@ export function createBookmarkFromDraft(draft: BookmarkDraft): Bookmark {
     name: draft.name.trim() || deriveNameFromUrl(url),
     url,
     icon: faviconFromUrl(url),
+    click: {},
+    total: 0,
   }
 }
 
@@ -550,11 +637,12 @@ function selectSyncRootCandidate(candidates: SyncRootCandidate[]) {
   return candidates[index].id
 }
 
-function loadBookmarkStateFromRoot(
+async function loadBookmarkStateFromRoot(
   root: chrome.bookmarks.BookmarkTreeNode,
   settings: BookmarkSyncSettings,
   faviconCache: FaviconCache,
-): WorkspaceState {
+): Promise<WorkspaceState> {
+  const clickStats = await loadBookmarkClickStats()
   const collapsedGroupIds = new Set(settings.collapsedGroupIds ?? [])
   const unsupportedItemCount = (root.children ?? []).filter((node) => !!node.url).length
   const spaces = (root.children ?? [])
@@ -577,6 +665,7 @@ function loadBookmarkStateFromRoot(
               name: bookmarkNode.title || deriveNameFromUrl(bookmarkNode.url as string),
               url: bookmarkNode.url as string,
               icon: resolveBookmarkIcon(bookmarkNode, faviconCache),
+              ...(clickStats[bookmarkNode.id] ?? { click: {}, total: 0 }),
             })),
         })),
     }))
@@ -585,12 +674,15 @@ function loadBookmarkStateFromRoot(
     return defaultState()
   }
 
-  return {
+  const workspace = {
     activeSpaceId:
       spaces.find((space) => space.id === settings.activeSpaceId)?.id ?? spaces[0].id,
     spaces,
     unsupportedItemCount,
   }
+
+  await saveWorkspaceClickStats(workspace)
+  return workspace
 }
 
 function countUnsupportedSpaceItems(spaceNode: chrome.bookmarks.BookmarkTreeNode) {
@@ -601,7 +693,9 @@ function countUnsupportedGroupItems(groupNode: chrome.bookmarks.BookmarkTreeNode
   return (groupNode.children ?? []).filter((node) => !node.url).length
 }
 
-async function populateSyncRoot(rootId: string, state: WorkspaceState) {
+async function populateSyncRoot(rootId: string, state: WorkspaceState, replaceClickStats = false) {
+  const clickStats = replaceClickStats ? {} : await loadBookmarkClickStats()
+
   for (const space of normalizeState(state).spaces) {
     const spaceNode = await createBookmarkNode({
       parentId: rootId,
@@ -615,15 +709,18 @@ async function populateSyncRoot(rootId: string, state: WorkspaceState) {
       })
 
       for (const item of group.items) {
-        await createBookmarkNode({
+        const bookmarkNode = await createBookmarkNode({
           parentId: groupNode.id,
           title: item.name,
           url: item.url,
         })
+        clickStats[bookmarkNode.id] = normalizeBookmarkClickStats(item.click)
         await cacheBookmarkIcon(item.url, item.icon)
       }
     }
   }
+
+  await saveBookmarkClickStats(clickStats)
 }
 
 async function clearBookmarkFolder(folderId: string) {
@@ -1029,11 +1126,15 @@ function parseBackupTab(input: unknown) {
     throw new Error('导入文件包含无效标签')
   }
 
+  const stats = normalizeBookmarkClickStats(input.click)
+
   return {
     id: input.id,
     title: input.title,
     url: input.url,
     favIconUrl: typeof input.favIconUrl === 'string' ? input.favIconUrl : undefined,
+    click: stats.click,
+    total: stats.total,
   }
 }
 

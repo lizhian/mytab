@@ -1,5 +1,10 @@
 import type { WorkspaceState } from '../types'
-import { exportWorkspaceBackup, importWorkspaceBackup, replaceSyncRootWithWorkspace } from './persistence'
+import {
+  exportWorkspaceBackup,
+  importWorkspaceBackup,
+  replaceSyncRootWithWorkspace,
+  saveWorkspaceClickStats,
+} from './persistence'
 
 const S3_SYNC_SETTINGS_KEY = 'mytab.s3Sync.v1'
 const SYNC_OBJECT_KEY = 'sync/workspace.json'
@@ -113,7 +118,8 @@ export async function applyRemoteWorkspaceBackup(backup: WorkspaceBackup) {
 
 export async function uploadWorkspaceSnapshot(config: S3SyncConfig, workspace: WorkspaceState) {
   assertCompleteS3Config(config)
-  const backup = exportWorkspaceBackup(workspace)
+  const normalizedWorkspace = await saveWorkspaceClickStats(workspace)
+  const backup = exportWorkspaceBackup(normalizedWorkspace)
   const body = `${JSON.stringify(backup, null, 2)}\n`
 
   await putObject(config, buildObjectKey(config.prefix, SYNC_OBJECT_KEY), body, 'application/json')
@@ -125,7 +131,8 @@ export async function uploadWorkspaceSnapshot(config: S3SyncConfig, workspace: W
 
 export async function uploadBackupOnly(config: S3SyncConfig, workspace: WorkspaceState) {
   assertCompleteS3Config(config)
-  const backup = exportWorkspaceBackup(workspace)
+  const normalizedWorkspace = await saveWorkspaceClickStats(workspace)
+  const backup = exportWorkspaceBackup(normalizedWorkspace)
   const body = `${JSON.stringify(backup, null, 2)}\n`
 
   await putObject(config, buildBackupObjectKey(config.prefix, backup), body, 'application/json')

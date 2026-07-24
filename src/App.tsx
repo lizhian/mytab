@@ -24,6 +24,7 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import clsx from 'clsx'
 import {
+  ArrowDownWideNarrow,
   ChevronDown,
   CircleAlert,
   Cloud,
@@ -41,8 +42,10 @@ import {
   Pin,
   Plus,
   RefreshCw,
+  RotateCcw,
   SaveAll,
   Settings,
+  Smile,
   Sparkles,
   Trash2,
   Upload,
@@ -80,11 +83,17 @@ import {
   replaceSyncRootWithWorkspace,
   saveState,
   saveUiSettings,
+  saveWorkspaceClickStats,
   subscribeToWorkspaceChanges,
   type UiSettings,
   updateBookmarkNodeFromDraft,
   updateBookmarkFromDraft,
 } from './lib/persistence'
+import {
+  incrementWorkspaceBookmarkClicks,
+  resetWorkspaceBookmarkClickStats,
+  sortBookmarksByTotal,
+} from './lib/click-stats'
 import {
   applyRemoteWorkspaceBackup,
   defaultS3SyncSettings,
@@ -269,13 +278,22 @@ function App() {
   }, [])
 
   const updateFallbackEmoji = useCallback((fallbackEmoji: boolean) => {
-    const nextSettings = { fallbackEmoji }
+    const nextSettings = { ...uiSettings, fallbackEmoji }
     setUiSettings(nextSettings)
     void saveUiSettings(nextSettings).catch(() => {
       setUiSettings((current) => ({ ...current, fallbackEmoji: !fallbackEmoji }))
       showToast('回退emoji设置保存失败')
     })
-  }, [showToast])
+  }, [showToast, uiSettings])
+
+  const updateFrequentSort = useCallback((frequentSort: boolean) => {
+    const nextSettings = { ...uiSettings, frequentSort }
+    setUiSettings(nextSettings)
+    void saveUiSettings(nextSettings).catch(() => {
+      setUiSettings((current) => ({ ...current, frequentSort: !frequentSort }))
+      showToast('常用排序设置保存失败')
+    })
+  }, [showToast, uiSettings])
 
   const markS3Dirty = useCallback(async () => {
     if (Date.now() < suppressS3DirtyUntilRef.current) {
@@ -290,6 +308,37 @@ function App() {
     }
     await updateS3SyncSettings(nextSettings)
   }, [updateS3SyncSettings])
+
+  const recordBookmarkOpens = useCallback((bookmarkIds: Iterable<string>) => {
+    const currentWorkspace = workspaceRef.current
+    if (!currentWorkspace) {
+      return
+    }
+
+    const nextWorkspace = incrementWorkspaceBookmarkClicks(currentWorkspace, bookmarkIds)
+    workspaceRef.current = nextWorkspace
+    setWorkspace(nextWorkspace)
+    void saveWorkspaceClickStats(nextWorkspace).catch(() => {
+      showToast('点击次数保存失败')
+    })
+    void markS3Dirty()
+  }, [markS3Dirty, showToast])
+
+  const resetBookmarkClickStats = useCallback((bookmarkId: string) => {
+    const currentWorkspace = workspaceRef.current
+    if (!currentWorkspace || !window.confirm('确定将这个标签最近 30 天的点击次数归零吗？')) {
+      return
+    }
+
+    const nextWorkspace = resetWorkspaceBookmarkClickStats(currentWorkspace, bookmarkId)
+    workspaceRef.current = nextWorkspace
+    setWorkspace(nextWorkspace)
+    void saveWorkspaceClickStats(nextWorkspace).catch(() => {
+      showToast('点击次数重置失败')
+    })
+    void markS3Dirty()
+    showToast('标签点击次数已归零')
+  }, [markS3Dirty, showToast])
 
   const pushLocalToS3 = useCallback(async () => {
     const currentWorkspace = workspaceRef.current
@@ -679,12 +728,19 @@ function App() {
       return []
     }
 
+    const groups =
+      uiSettings.frequentSort ?
+        activeSpace.groups.map((group) => ({
+          ...group,
+          items: sortBookmarksByTotal(group.items),
+        }))
+      : activeSpace.groups
     const query = searchQuery.trim().toLowerCase()
     if (!query) {
-      return activeSpace.groups
+      return groups
     }
 
-    return activeSpace.groups
+    return groups
       .map((group) => {
         const matchedItems = group.items.filter((item) =>
           item.name.toLowerCase().includes(query),
@@ -695,7 +751,7 @@ function App() {
         }
       })
       .filter((group) => group.items.length > 0)
-  }, [activeSpace, searchQuery])
+  }, [activeSpace, searchQuery, uiSettings.frequentSort])
 
   const browserTabCount = browserTabs.length
   const collectableBrowserTabCount = browserTabs.filter((tab) => !tab.pinned).length
@@ -835,6 +891,11 @@ function App() {
     const sourceGroupId = String(activeData.groupId)
     const sourceGroup = activeSpace.groups.find((group) => group.id === sourceGroupId)
     const oldIndex = sourceGroup?.items.findIndex((item) => item.id === bookmark.id) ?? -1
+
+    if (uiSettings.frequentSort && sourceGroupId === target.groupId) {
+      return
+    }
+
     const moved = sourceGroupId !== target.groupId || oldIndex !== target.index
 
     if (!moved || oldIndex === -1) {
@@ -1207,6 +1268,7 @@ function App() {
   }
 
   const handleOpenGroup = (group: Group) => {
+    recordBookmarkOpens(group.items.map((item) => item.id))
     void openUrlsInBackground(group.items.map((item) => item.url))
   }
 
@@ -1309,12 +1371,15 @@ function App() {
     setWorkspaceDialog(null)
   }
 
-  const handleExportWorkspaceBackup = () => {
+  const handleExportWorkspaceBackup = async () => {
     if (!workspace) {
       return
     }
 
-    const backup = exportWorkspaceBackup(workspace)
+    const normalizedWorkspace = await saveWorkspaceClickStats(workspace)
+    workspaceRef.current = normalizedWorkspace
+    setWorkspace(normalizedWorkspace)
+    const backup = exportWorkspaceBackup(normalizedWorkspace)
     const blob = new Blob([`${JSON.stringify(backup, null, 2)}\n`], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
@@ -1461,8 +1526,10 @@ function App() {
                 </PlainIconButton>
                 <WorkspaceSettingsMenu
                   fallbackEmojiEnabled={uiSettings.fallbackEmoji}
+                  frequentSortEnabled={uiSettings.frequentSort}
                   onExport={handleExportWorkspaceBackup}
                   onFallbackEmojiChange={updateFallbackEmoji}
+                  onFrequentSortChange={updateFrequentSort}
                   onImport={() => backupFileInputRef.current?.click()}
                   onOpenS3Sync={() => setWorkspaceDialog({ type: 's3-sync' })}
                   onPullRemoteFromS3={() => void pullRemoteFromS3()}
@@ -1614,6 +1681,7 @@ function App() {
                           onDelete={() => setWorkspaceDialog({ type: 'delete-group', groupId: group.id })}
                           onMoveToSpace={(targetSpaceId) => handleMoveGroupToSpace(group.id, targetSpaceId)}
                           onOpen={() => handleOpenGroup(group)}
+                          onOpenBookmark={(bookmarkId) => recordBookmarkOpens([bookmarkId])}
                           onRename={(name) => handleRenameGroup(group.id, name)}
                           onToggle={() => toggleGroup(group.id)}
                           onEditBookmark={(bookmarkId) =>
@@ -1700,6 +1768,7 @@ function App() {
           }
           onDeleteGroup={handleDeleteGroup}
           onDeleteSpace={handleDeleteSpace}
+          onResetBookmarkClickStats={resetBookmarkClickStats}
           onSaveS3SyncSettings={handleSaveS3SyncSettings}
           onRenameSpace={handleRenameSpace}
           onUpdateBookmark={handleUpdateBookmark}
@@ -1719,6 +1788,7 @@ type GroupSectionProps = {
   onDelete: () => void
   onMoveToSpace: (spaceId: string) => void
   onOpen: () => void
+  onOpenBookmark: (bookmarkId: string) => void
   onRename: (name: string) => void
   onToggle: () => void
   onEditBookmark: (bookmarkId: string) => void
@@ -1876,9 +1946,11 @@ function MenuAction({
 
 function WorkspaceSettingsMenu({
   fallbackEmojiEnabled,
+  frequentSortEnabled,
   isS3Configured,
   onExport,
   onFallbackEmojiChange,
+  onFrequentSortChange,
   onImport,
   onOpenS3Sync,
   onPullRemoteFromS3,
@@ -1888,9 +1960,11 @@ function WorkspaceSettingsMenu({
   s3Status,
 }: {
   fallbackEmojiEnabled: boolean
+  frequentSortEnabled: boolean
   isS3Configured: boolean
   onExport: () => void
   onFallbackEmojiChange: (enabled: boolean) => void
+  onFrequentSortChange: (enabled: boolean) => void
   onImport: () => void
   onOpenS3Sync: () => void
   onPullRemoteFromS3: () => void
@@ -1991,7 +2065,10 @@ function WorkspaceSettingsMenu({
               onClick={() => onFallbackEmojiChange(!fallbackEmojiEnabled)}
               className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--text-strong)] transition-colors [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
             >
-              <span>回退emoji</span>
+              <span className="flex items-center gap-2">
+                <Smile className="size-3.5" />
+                <span>回退emoji</span>
+              </span>
               <span
                 className={clsx(
                   'relative h-4 w-7 shrink-0 rounded-full transition-colors',
@@ -2003,6 +2080,32 @@ function WorkspaceSettingsMenu({
                   className={clsx(
                     'absolute top-0.5 size-3 rounded-full bg-white shadow-sm transition-transform',
                     fallbackEmojiEnabled ? 'translate-x-3.5' : 'translate-x-0.5',
+                  )}
+                />
+              </span>
+            </button>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={frequentSortEnabled}
+              onClick={() => onFrequentSortChange(!frequentSortEnabled)}
+              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--text-strong)] transition-colors [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
+            >
+              <span className="flex items-center gap-2">
+                <ArrowDownWideNarrow className="size-3.5" />
+                <span>常用排序</span>
+              </span>
+              <span
+                className={clsx(
+                  'relative h-4 w-7 shrink-0 rounded-full transition-colors',
+                  frequentSortEnabled ? 'bg-[var(--accent)]' : 'bg-black/16',
+                )}
+                aria-hidden="true"
+              >
+                <span
+                  className={clsx(
+                    'absolute top-0.5 size-3 rounded-full bg-white shadow-sm transition-transform',
+                    frequentSortEnabled ? 'translate-x-3.5' : 'translate-x-0.5',
                   )}
                 />
               </span>
@@ -2059,6 +2162,7 @@ function GroupSection({
   onDelete,
   onMoveToSpace,
   onOpen,
+  onOpenBookmark,
   onRename,
   onToggle,
   onEditBookmark,
@@ -2193,6 +2297,7 @@ function GroupSection({
                       bookmark={item}
                       groupId={group.id}
                       onEdit={() => onEditBookmark(item.id)}
+                      onOpen={() => onOpenBookmark(item.id)}
                     />
                   ))}
                 </div>
@@ -2520,12 +2625,14 @@ type BookmarkDropTargetCardProps = {
   bookmark: Group['items'][number]
   groupId: string
   onEdit: () => void
+  onOpen: () => void
 }
 
 function BookmarkDropTargetCard({
   bookmark,
   groupId,
   onEdit,
+  onOpen,
 }: BookmarkDropTargetCardProps) {
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -2574,8 +2681,14 @@ function BookmarkDropTargetCard({
         href={bookmark.url}
         title={bookmark.name}
         draggable={false}
+        onAuxClick={(event) => {
+          if (event.button === 1) {
+            onOpen()
+          }
+        }}
+        onClick={onOpen}
         className={clsx(
-          'flex min-h-[34px] items-center gap-1.5 rounded-md py-0.5 pl-1.5 pr-6 text-left transition-[background-color,box-shadow,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+          'flex min-h-[34px] items-center gap-1.5 rounded-md py-0.5 pl-1.5 pr-16 text-left transition-[background-color,box-shadow,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
           isDragging
             ? 'opacity-0 pointer-events-none'
             : 'bg-[var(--surface)] shadow-[var(--card-shadow)] [@media(hover:hover)]:hover:shadow-[0_2px_6px_rgba(15,15,15,0.10)]',
@@ -2593,19 +2706,27 @@ function BookmarkDropTargetCard({
       </a>
 
       {!isDragging && (
-        <button
-          type="button"
-          aria-label={`${bookmark.name} 设置`}
-          onClick={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-            onEdit()
-          }}
-          onPointerDown={(event) => event.stopPropagation()}
-          className="absolute right-1 top-1/2 z-30 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
-        >
-          <MoreHorizontal className="size-3" />
-        </button>
+        <>
+          <span
+            title={`最近 30 天总点击数：${bookmark.total}`}
+            className="pointer-events-none absolute right-7 top-1/2 z-20 inline-flex min-w-7 -translate-y-1/2 items-center justify-center px-1 text-[11px] font-medium text-[var(--muted)] opacity-0 transition-opacity duration-200 [font-variant-numeric:tabular-nums] group-focus-within:opacity-100 group-hover:opacity-100"
+          >
+            {formatCompactClickTotal(bookmark.total)}
+          </span>
+          <button
+            type="button"
+            aria-label={`${bookmark.name} 设置`}
+            onClick={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              onEdit()
+            }}
+            onPointerDown={(event) => event.stopPropagation()}
+            className="absolute right-1 top-1/2 z-30 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+          >
+            <MoreHorizontal className="size-3" />
+          </button>
+        </>
       )}
     </div>
   )
@@ -2632,6 +2753,7 @@ type WorkspaceDialogModalProps = {
   onRequestDeleteBookmark: (groupId: string, bookmarkId: string) => void
   onDeleteGroup: (groupId: string) => void
   onDeleteSpace: (spaceId: string) => void
+  onResetBookmarkClickStats: (bookmarkId: string) => void
   onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
   onRenameSpace: (spaceId: string, name: string) => void
   onUpdateBookmark: (
@@ -2658,6 +2780,7 @@ function WorkspaceDialogModal({
   onRequestDeleteBookmark,
   onDeleteGroup,
   onDeleteSpace,
+  onResetBookmarkClickStats,
   onSaveS3SyncSettings,
   onRenameSpace,
   onUpdateBookmark,
@@ -2836,14 +2959,36 @@ function WorkspaceDialogModal({
       <div className="relative w-full max-w-[420px] rounded-md bg-white p-3 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6">
         <div className="mb-2 flex items-center justify-between gap-3">
           <h3 className="truncate text-[14px] font-semibold text-[var(--text-strong)]">{title}</h3>
-          <button
-            type="button"
-            aria-label="关闭"
-            onClick={onClose}
-            className="inline-flex size-7 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
-          >
-            <X className="size-3.5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {editBookmark ? (
+              <>
+                <span
+                  title="最近 30 天总点击数"
+                  className="inline-flex h-7 min-w-9 items-center justify-center rounded-md bg-[var(--panel)] px-2 text-[12px] font-medium text-[var(--text-strong)] [font-variant-numeric:tabular-nums]"
+                >
+                  {editBookmark.bookmark.total} 次
+                </span>
+                <button
+                  type="button"
+                  aria-label="点击次数归零"
+                  title="点击次数归零"
+                  disabled={editBookmark.bookmark.total === 0}
+                  onClick={() => onResetBookmarkClickStats(editBookmark.bookmark.id)}
+                  className="inline-flex size-7 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 enabled:hover:bg-[var(--panel)] enabled:hover:text-[var(--text-strong)] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <RotateCcw className="size-3.5" />
+                </button>
+              </>
+            ) : null}
+            <button
+              type="button"
+              aria-label="关闭"
+              onClick={onClose}
+              className="inline-flex size-7 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
         </div>
         {body}
       </div>
@@ -3426,6 +3571,10 @@ function formatDateForFileName(date: Date) {
   const pad = (value: number) => String(value).padStart(2, '0')
 
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+}
+
+function formatCompactClickTotal(total: number) {
+  return total >= 1000 ? `${(total / 1000).toFixed(1)}k` : String(total)
 }
 
 function spaceSortableId(spaceId: string) {
