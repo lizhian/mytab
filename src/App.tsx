@@ -2671,9 +2671,11 @@ function BookmarkDropTargetCard({
       ref={setNodeRef}
       style={style}
       className={clsx(
-        'group relative cursor-grab touch-manipulation transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing rounded-md',
+        'group relative flex min-h-[34px] cursor-grab touch-manipulation items-center rounded-md transition-[opacity,transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:cursor-grabbing',
         isOver ? 'opacity-85' : '',
-        isDragging ? 'opacity-20 border border-dashed border-[var(--accent)] bg-transparent shadow-none' : '',
+        isDragging
+          ? 'border border-dashed border-[var(--accent)] bg-transparent opacity-20 shadow-none'
+          : 'bg-[var(--surface)] shadow-[var(--card-shadow)] [@media(hover:hover)]:hover:shadow-[0_2px_6px_rgba(15,15,15,0.10)]',
       )}
       {...listeners}
     >
@@ -2688,10 +2690,8 @@ function BookmarkDropTargetCard({
         }}
         onClick={onOpen}
         className={clsx(
-          'flex min-h-[34px] items-center gap-1.5 rounded-md py-0.5 pl-1.5 pr-16 text-left transition-[background-color,box-shadow,transform] duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
-          isDragging
-            ? 'opacity-0 pointer-events-none'
-            : 'bg-[var(--surface)] shadow-[var(--card-shadow)] [@media(hover:hover)]:hover:shadow-[0_2px_6px_rgba(15,15,15,0.10)]',
+          'flex min-h-[34px] min-w-0 flex-1 items-center gap-1.5 rounded-md py-0.5 pl-1.5 pr-1.5 text-left transition-opacity duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+          isDragging ? 'pointer-events-none opacity-0' : '',
         )}
       >
         <SiteIcon
@@ -2700,16 +2700,16 @@ function BookmarkDropTargetCard({
           fallbackKey={bookmark.url}
           label={bookmark.name}
         />
-        <span className="min-w-0 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium leading-4 text-[var(--text-strong)]">
           {bookmark.name}
         </span>
       </a>
 
-      {!isDragging && (
-        <>
+      {!isDragging ? (
+        <div className="pointer-events-none absolute inset-y-0 right-1 z-20 flex items-center bg-[var(--surface)] pl-1 opacity-0 transition-opacity duration-200 group-focus-within:opacity-100 group-hover:opacity-100">
           <span
             title={`最近 30 天总点击数：${bookmark.total}`}
-            className="pointer-events-none absolute right-7 top-1/2 z-20 inline-flex min-w-7 -translate-y-1/2 items-center justify-center px-1 text-[11px] font-medium text-[var(--muted)] opacity-0 transition-opacity duration-200 [font-variant-numeric:tabular-nums] group-focus-within:opacity-100 group-hover:opacity-100"
+            className="inline-flex shrink-0 items-center justify-center px-1 text-[11px] font-medium text-[var(--muted)] [font-variant-numeric:tabular-nums]"
           >
             {formatCompactClickTotal(bookmark.total)}
           </span>
@@ -2722,12 +2722,12 @@ function BookmarkDropTargetCard({
               onEdit()
             }}
             onPointerDown={(event) => event.stopPropagation()}
-            className="absolute right-1 top-1/2 z-30 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition-[opacity,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 group-hover:opacity-100 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+            className="pointer-events-auto inline-flex size-5 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-colors duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:text-[var(--text-strong)]"
           >
             <MoreHorizontal className="size-3" />
           </button>
-        </>
-      )}
+        </div>
+      ) : null}
     </div>
   )
 }
