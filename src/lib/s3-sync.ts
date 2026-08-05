@@ -1,14 +1,28 @@
 import type { WorkspaceState } from '../types'
 import {
+  mergeGithubStarHistories,
+  parseGithubStarHistory,
+  pruneGithubStarHistory,
+  type GithubStarHistory,
+} from './github-star-history.ts'
+import {
+  mergeGithubRepositoryTypeStates,
+  parseGithubRepositoryTypeState,
+  type GithubRepositoryTypeState,
+} from './github-repository-types.ts'
+import {
   exportWorkspaceBackup,
   importWorkspaceBackup,
   replaceSyncRootWithWorkspace,
   saveWorkspaceClickStats,
-} from './persistence'
+} from './persistence.ts'
 
 const S3_SYNC_SETTINGS_KEY = 'mytab.s3Sync.v1'
 const SYNC_OBJECT_KEY = 'sync/workspace.json'
+const GITHUB_STAR_HISTORY_OBJECT_KEY = 'sync/github-star-history.json'
+const GITHUB_REPOSITORY_TYPES_OBJECT_KEY = 'sync/github-repository-types.json'
 const BACKUP_RETENTION_DAYS = 30
+const STAR_HISTORY_SYNC_MAX_ATTEMPTS = 3
 
 export type WorkspaceBackup = ReturnType<typeof exportWorkspaceBackup>
 
@@ -141,6 +155,89 @@ export async function uploadBackupOnly(config: S3SyncConfig, workspace: Workspac
   return backup
 }
 
+export async function syncGithubStarHistory(
+  config: S3SyncConfig,
+  localHistory: GithubStarHistory,
+  now = new Date(),
+) {
+  assertCompleteS3Config(config)
+  let candidate = pruneGithubStarHistory(localHistory, now)
+
+  for (let attempt = 0; attempt < STAR_HISTORY_SYNC_MAX_ATTEMPTS; attempt += 1) {
+    const remote = await fetchRemoteGithubStarHistory(config)
+    const merged = remote
+      ? mergeGithubStarHistories(remote.history, candidate, now)
+      : candidate
+
+    if (remote && JSON.stringify(remote.history) === JSON.stringify(merged)) {
+      return merged
+    }
+
+    if (!remote && Object.keys(merged.accounts).length === 0) {
+      return merged
+    }
+
+    const response = await signedFetch(
+      config,
+      'PUT',
+      buildObjectKey(config.prefix, GITHUB_STAR_HISTORY_OBJECT_KEY),
+      `${JSON.stringify(merged, null, 2)}\n`,
+      'application/json',
+      undefined,
+      remote ? { 'if-match': remote.etag } : { 'if-none-match': '*' },
+    )
+
+    if (response.status === 412) {
+      candidate = merged
+      continue
+    }
+
+    await assertOk(response, '写入 Star 趋势数据失败')
+    return merged
+  }
+
+  throw new Error('Star 趋势数据同步冲突，请稍后重试')
+}
+
+export async function syncGithubRepositoryTypes(
+  config: S3SyncConfig,
+  localState: GithubRepositoryTypeState,
+) {
+  assertCompleteS3Config(config)
+  let candidate = localState
+
+  for (let attempt = 0; attempt < STAR_HISTORY_SYNC_MAX_ATTEMPTS; attempt += 1) {
+    const remote = await fetchRemoteGithubRepositoryTypes(config)
+    const merged = remote
+      ? mergeGithubRepositoryTypeStates(remote.state, candidate)
+      : candidate
+
+    if (remote && !remote.needsMigration && JSON.stringify(remote.state) === JSON.stringify(merged)) {
+      return merged
+    }
+
+    const response = await signedFetch(
+      config,
+      'PUT',
+      buildObjectKey(config.prefix, GITHUB_REPOSITORY_TYPES_OBJECT_KEY),
+      `${JSON.stringify(merged, null, 2)}\n`,
+      'application/json',
+      undefined,
+      remote ? { 'if-match': remote.etag } : { 'if-none-match': '*' },
+    )
+
+    if (response.status === 412) {
+      candidate = merged
+      continue
+    }
+
+    await assertOk(response, '写入仓库类型数据失败')
+    return merged
+  }
+
+  throw new Error('仓库类型数据同步冲突，请稍后重试')
+}
+
 export function isCompleteS3Config(config: S3SyncConfig) {
   try {
     assertCompleteS3Config(config)
@@ -227,6 +324,61 @@ async function deleteObject(config: S3SyncConfig, key: string) {
   await assertOk(response, '删除 S3 对象失败')
 }
 
+async function fetchRemoteGithubStarHistory(config: S3SyncConfig) {
+  const response = await signedFetch(
+    config,
+    'GET',
+    buildObjectKey(config.prefix, GITHUB_STAR_HISTORY_OBJECT_KEY),
+  )
+
+  if (response.status === 404) {
+    return null
+  }
+
+  await assertOk(response, '读取 Star 趋势数据失败')
+  const etag = response.headers.get('etag')
+  if (!etag) {
+    throw new Error('读取 Star 趋势数据失败：S3 未返回 ETag')
+  }
+
+  const input = await response.json().catch(() => {
+    throw new Error('远端 Star 趋势数据格式无效')
+  })
+
+  return {
+    etag,
+    history: parseGithubStarHistory(input),
+  }
+}
+
+async function fetchRemoteGithubRepositoryTypes(config: S3SyncConfig) {
+  const response = await signedFetch(
+    config,
+    'GET',
+    buildObjectKey(config.prefix, GITHUB_REPOSITORY_TYPES_OBJECT_KEY),
+  )
+
+  if (response.status === 404) {
+    return null
+  }
+
+  await assertOk(response, '读取仓库类型数据失败')
+  const etag = response.headers.get('etag')
+  if (!etag) {
+    throw new Error('读取仓库类型数据失败：S3 未返回 ETag')
+  }
+
+  const input = await response.json().catch(() => {
+    throw new Error('远端仓库类型数据格式无效')
+  })
+
+  return {
+    etag,
+    state: parseGithubRepositoryTypeState(input),
+    needsMigration: isRecord(input) && input.schemaVersion !== 2,
+  }
+}
+
 async function signedFetch(
   config: S3SyncConfig,
   method: string,
@@ -234,6 +386,7 @@ async function signedFetch(
   body?: string,
   contentType?: string,
   query?: URLSearchParams,
+  extraHeaders?: Record<string, string>,
 ) {
   const endpoint = new URL(config.endpoint)
   const canonicalKey = key ? key.split('/').map(encodeURIComponent).join('/') : ''
@@ -257,6 +410,10 @@ async function signedFetch(
   if (contentType) {
     headers['content-type'] = contentType
   }
+
+  Object.entries(extraHeaders ?? {}).forEach(([name, value]) => {
+    headers[name.toLowerCase()] = value.trim()
+  })
 
   const signedHeaders = Object.keys(headers).sort().join(';')
   const canonicalHeaders = Object.keys(headers)

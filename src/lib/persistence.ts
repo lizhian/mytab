@@ -4,7 +4,7 @@ import {
   normalizeBookmarkClickStats,
   normalizeWorkspaceClickStats,
   type BookmarkClickStats,
-} from './click-stats'
+} from './click-stats.ts'
 
 const STORAGE_KEY = 'mytab.workspace.v1'
 const SYNC_SETTINGS_KEY = 'mytab.bookmarkSync.v1'
@@ -14,13 +14,22 @@ const CLICK_STATS_KEY = 'mytab.clickStats.v1'
 const SYNC_ROOT_TITLE = 'mytab'
 
 export type UiSettings = {
+  activeContent: 'workspace' | 'github'
   fallbackEmoji: boolean
   frequentSort: boolean
+  githubStarredSort: GithubStarredSort
+}
+
+export type GithubStarredSort = {
+  field: 'name' | 'stargazerCount' | 'trend' | 'starredAt' | 'lastCommitAt'
+  direction: 'asc' | 'desc'
 }
 
 export const defaultUiSettings: UiSettings = {
+  activeContent: 'workspace',
   fallbackEmoji: false,
   frequentSort: false,
+  githubStarredSort: { field: 'starredAt', direction: 'desc' },
 }
 
 type WorkspaceBackup = {
@@ -109,6 +118,8 @@ export async function loadUiSettings(): Promise<UiSettings> {
       : JSON.parse(window.localStorage.getItem(UI_SETTINGS_KEY) ?? 'null')
 
     return {
+      activeContent:
+        isRecord(stored) && stored.activeContent === 'github' ? 'github' : 'workspace',
       fallbackEmoji:
         isRecord(stored) && typeof stored.fallbackEmoji === 'boolean' ?
           stored.fallbackEmoji
@@ -117,6 +128,9 @@ export async function loadUiSettings(): Promise<UiSettings> {
         isRecord(stored) && typeof stored.frequentSort === 'boolean' ?
           stored.frequentSort
         : defaultUiSettings.frequentSort,
+      githubStarredSort: parseGithubStarredSort(
+        isRecord(stored) ? stored.githubStarredSort : undefined,
+      ),
     }
   } catch {
     return defaultUiSettings
@@ -130,6 +144,22 @@ export async function saveUiSettings(settings: UiSettings) {
   }
 
   window.localStorage.setItem(UI_SETTINGS_KEY, JSON.stringify(settings))
+}
+
+function parseGithubStarredSort(input: unknown): GithubStarredSort {
+  if (
+    !isRecord(input)
+    || typeof input.field !== 'string'
+    || !['name', 'stargazerCount', 'trend', 'starredAt', 'lastCommitAt'].includes(input.field)
+    || (input.direction !== 'asc' && input.direction !== 'desc')
+  ) {
+    return defaultUiSettings.githubStarredSort
+  }
+
+  return {
+    field: input.field as GithubStarredSort['field'],
+    direction: input.direction,
+  }
 }
 
 async function loadBookmarkClickStats(): Promise<BookmarkClickStatsMap> {

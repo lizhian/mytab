@@ -33,6 +33,7 @@ import {
   Download,
   ExternalLink,
   FolderPlus,
+  GitBranch,
   Globe,
   GripVertical,
   ListFilter,
@@ -52,7 +53,44 @@ import {
   X,
   Search,
 } from 'lucide-react'
-import { createContext, forwardRef, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, forwardRef, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { GithubRepositoryView, GithubSettingsPanel } from './GithubView'
+import { SwitchIndicator } from './SwitchIndicator'
+import {
+  clearGithubSettings,
+  clearGithubRepositoryCache,
+  defaultGithubSettings,
+  fetchGithubRepositories,
+  loadGithubRepositoryCache,
+  loadGithubSettings,
+  requestGithubHostPermission,
+  saveGithubRepositoryCache,
+  saveGithubSettings,
+  validateGithubToken,
+  type GithubRepositoryData,
+  type GithubSettings,
+} from './lib/github'
+import {
+  emptyGithubStarHistory,
+  loadGithubStarHistory,
+  mergeGithubStarHistories,
+  recordGithubStarCounts,
+  saveGithubStarHistory,
+  type GithubStarHistory,
+} from './lib/github-star-history'
+import {
+  addGithubRepositoryType,
+  countGithubRepositoryTypeAssignments,
+  deleteGithubRepositoryType,
+  emptyGithubRepositoryTypeState,
+  loadGithubRepositoryTypeState,
+  mergeGithubRepositoryTypeStates,
+  normalizeGithubRepositoryTypeName,
+  saveGithubRepositoryTypeState,
+  setGithubRepositoryTypeAssignment,
+  setGithubRepositoryTypeEmojiEnabled,
+  type GithubRepositoryTypeState,
+} from './lib/github-repository-types'
 import {
   getOpenTabs,
   organizeOpenTabsByDomain,
@@ -86,6 +124,7 @@ import {
   saveWorkspaceClickStats,
   subscribeToWorkspaceChanges,
   type UiSettings,
+  type GithubStarredSort,
   updateBookmarkNodeFromDraft,
   updateBookmarkFromDraft,
 } from './lib/persistence'
@@ -104,6 +143,8 @@ import {
   loadS3SyncSettings,
   requestS3HostPermission,
   saveS3SyncSettings,
+  syncGithubRepositoryTypes,
+  syncGithubStarHistory,
   testS3Config,
   uploadBackupOnly,
   uploadWorkspaceSnapshot,
@@ -117,6 +158,7 @@ import type {
   Space,
   WorkspaceState,
 } from './types'
+import { fallbackEmojiForKey, groupToneStyle } from './lib/visual-identity'
 
 type ActiveDragItem =
   | {
@@ -144,34 +186,13 @@ type WorkspaceDialog =
   | { type: 'create-bookmark'; groupId: string }
   | { type: 'edit-bookmark'; groupId: string; bookmarkId: string }
   | { type: 'delete-bookmark'; groupId: string; bookmarkId: string }
+  | { type: 'delete-github-repository-type'; typeKey: string }
   | { type: 'delete-space'; spaceId: string }
   | { type: 'delete-group'; groupId: string }
   | { type: 's3-sync' }
+  | { type: 'github-settings' }
 
 const S3_AUTO_SYNC_INTERVAL_MS = 60_000
-
-const GROUP_TONES = [
-  { background: '#f8f5fb', label: '#eee7f6', accent: '#9b73bd' },
-  { background: '#fbf8ef', label: '#f5e9c3', accent: '#c79624' },
-  { background: '#f2f8fb', label: '#dfeff8', accent: '#328dcb' },
-  { background: '#f3f9f5', label: '#dfeee4', accent: '#67a17b' },
-  { background: '#fbf5f6', label: '#f3e3e6', accent: '#bd7584' },
-  { background: '#f6f6f4', label: '#e9e9e6', accent: '#85847f' },
-  { background: '#fff6f0', label: '#f9e4d5', accent: '#cd7d3b' },
-] as const
-
-const FALLBACK_EMOJIS = [
-  '🍇', '🍈', '🍉', '🍊', '🍋', '🍋‍🟩', '🍌', '🍍', '🥭', '🍎', '🍏', '🍐', '🍑',
-  '🍒', '🍓', '🫐', '🥝', '🍅', '🫒', '🥥', '🥑', '🍆', '🥔', '🥕', '🌽', '🌶️',
-  '🫑', '🥒', '🥬', '🥦', '🧄', '🧅', '🥜', '🫘', '🌰', '🫚', '🫛', '🍄‍🟫', '🫜',
-  '🍞', '🥐', '🥖', '🫓', '🥨', '🥯', '🥞', '🧇', '🧀', '🍖', '🍗', '🥩', '🥓',
-  '🍔', '🍟', '🍕', '🌭', '🥪', '🌮', '🌯', '🫔', '🥙', '🧆', '🥚', '🍳', '🥘',
-  '🍲', '🫕', '🥣', '🥗', '🍿', '🧈', '🧂', '🥫', '🍝', '🍱', '🍘', '🍙', '🍚',
-  '🍛', '🍜', '🍠', '🍢', '🍣', '🍤', '🍥', '🥮', '🍡', '🥟', '🥠', '🥡', '🍦',
-  '🍧', '🍨', '🍩', '🍪', '🎂', '🍰', '🧁', '🥧', '🍫', '🍬', '🍭', '🍮', '🍯',
-  '🍼', '🥛', '☕', '🫖', '🍵', '🍶', '🍾', '🍷', '🍸', '🍹', '🍺', '🍻', '🥂',
-  '🥃', '🫗', '🥤', '🧋', '🧃', '🧉', '🥢', '🍽️', '🍴', '🥄', '🔪', '🫙', '🏺',
-] as const
 
 const FallbackEmojiContext = createContext(false)
 const defaultFaviconFingerprintCache = new Map<string, Promise<number | null>>()
@@ -243,13 +264,23 @@ function App() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const [isReady, setIsReady] = useState(false)
   const [s3SyncSettings, setS3SyncSettings] = useState<S3SyncSettings>(defaultS3SyncSettings)
+  const [githubSettings, setGithubSettings] = useState<GithubSettings>(defaultGithubSettings)
+  const [githubData, setGithubData] = useState<GithubRepositoryData | null>(null)
+  const [githubStarHistory, setGithubStarHistory] = useState<GithubStarHistory>(emptyGithubStarHistory)
+  const [githubRepositoryTypes, setGithubRepositoryTypes] = useState<GithubRepositoryTypeState>(emptyGithubRepositoryTypeState)
+  const [githubError, setGithubError] = useState<string | null>(null)
+  const [isGithubLoading, setIsGithubLoading] = useState(false)
   const [uiSettings, setUiSettings] = useState<UiSettings>(defaultUiSettings)
   const [s3Operation, setS3Operation] = useState<'backup' | 'pull' | 'push' | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const hasLoadedRef = useRef(false)
   const isS3SyncingRef = useRef(false)
+  const githubRequestIdRef = useRef(0)
+  const githubRefreshStartedRef = useRef(false)
   const suppressS3DirtyUntilRef = useRef(0)
   const workspaceRef = useRef<WorkspaceState | null>(null)
+  const githubStarHistoryRef = useRef<GithubStarHistory>(emptyGithubStarHistory())
+  const githubRepositoryTypesRef = useRef<GithubRepositoryTypeState>(emptyGithubRepositoryTypeState())
   const backupFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const sensors = useSensors(
@@ -277,6 +308,186 @@ function App() {
     setToastMessage(message)
   }, [])
 
+  const activeContent = uiSettings.activeContent
+  const updateActiveContent = useCallback((activeContent: UiSettings['activeContent']) => {
+    setUiSettings((current) => {
+      if (current.activeContent === activeContent) {
+        return current
+      }
+
+      const nextSettings = { ...current, activeContent }
+      void saveUiSettings(nextSettings).catch(() => showToast('默认空间保存失败'))
+      return nextSettings
+    })
+  }, [showToast])
+
+  const persistGithubStarHistory = useCallback(async (history: GithubStarHistory) => {
+    githubStarHistoryRef.current = history
+    setGithubStarHistory(history)
+    await saveGithubStarHistory(history)
+  }, [])
+
+  const persistGithubRepositoryTypes = useCallback(async (state: GithubRepositoryTypeState) => {
+    githubRepositoryTypesRef.current = state
+    setGithubRepositoryTypes(state)
+    await saveGithubRepositoryTypeState(state)
+  }, [])
+
+  const syncGithubMetadataWithS3 = useCallback(async (config: S3SyncConfig) => {
+    const [syncedHistory, syncedTypes] = await Promise.all([
+      syncGithubStarHistory(config, githubStarHistoryRef.current),
+      syncGithubRepositoryTypes(config, githubRepositoryTypesRef.current),
+    ])
+    const mergedWithLatestLocal = mergeGithubStarHistories(
+      syncedHistory,
+      githubStarHistoryRef.current,
+    )
+    const mergedTypesWithLatestLocal = mergeGithubRepositoryTypeStates(
+      syncedTypes,
+      githubRepositoryTypesRef.current,
+    )
+    await Promise.all([
+      persistGithubStarHistory(mergedWithLatestLocal),
+      persistGithubRepositoryTypes(mergedTypesWithLatestLocal),
+    ])
+  }, [persistGithubRepositoryTypes, persistGithubStarHistory])
+
+  const loadGithubRepositoryData = useCallback(async (token: string) => {
+    if (!token.trim()) {
+      return
+    }
+
+    githubRefreshStartedRef.current = true
+    const requestId = ++githubRequestIdRef.current
+    setIsGithubLoading(true)
+    setGithubError(null)
+    try {
+      const data = await fetchGithubRepositories(token)
+      if (githubRequestIdRef.current !== requestId) {
+        return
+      }
+      setGithubData(data)
+      setGithubSettings((current) => ({ ...current, login: data.login }))
+      void saveGithubRepositoryCache(data).catch(() => undefined)
+      const nextHistory = recordGithubStarCounts(
+        githubStarHistoryRef.current,
+        data.login,
+        data.starred,
+        new Date(data.fetchedAt),
+      )
+      try {
+        await persistGithubStarHistory(nextHistory)
+      } catch {
+        showToast('Star 趋势保存失败')
+      }
+    } catch (error) {
+      if (githubRequestIdRef.current !== requestId) {
+        return
+      }
+      setGithubError(error instanceof Error ? error.message : 'Github 仓库加载失败')
+    } finally {
+      if (githubRequestIdRef.current === requestId) {
+        setIsGithubLoading(false)
+      }
+    }
+  }, [persistGithubStarHistory, showToast])
+
+  const handleSaveGithubSettings = useCallback(async (token: string) => {
+    const granted = await requestGithubHostPermission()
+    if (!granted) {
+      throw new Error('未授予 Github API 访问权限')
+    }
+
+    const login = await validateGithubToken(token)
+    const nextSettings = { token: token.trim(), login }
+    await saveGithubSettings(nextSettings)
+    await clearGithubRepositoryCache()
+    githubRefreshStartedRef.current = false
+    setGithubSettings(nextSettings)
+    setGithubData(null)
+    setGithubError(null)
+    updateActiveContent('github')
+    void loadGithubRepositoryData(nextSettings.token)
+  }, [loadGithubRepositoryData, updateActiveContent])
+
+  const handleRemoveGithubSettings = useCallback(async () => {
+    await Promise.all([clearGithubSettings(), clearGithubRepositoryCache()])
+    githubRequestIdRef.current += 1
+    githubRefreshStartedRef.current = false
+    setGithubSettings(defaultGithubSettings())
+    setGithubData(null)
+    setGithubError(null)
+    setIsGithubLoading(false)
+    updateActiveContent('workspace')
+  }, [updateActiveContent])
+
+  const handleSelectGithub = useCallback(() => {
+    updateActiveContent('github')
+    if (!githubRefreshStartedRef.current && !isGithubLoading) {
+      void loadGithubRepositoryData(githubSettings.token)
+    }
+  }, [githubSettings.token, isGithubLoading, loadGithubRepositoryData, updateActiveContent])
+
+  const handleAddGithubRepositoryType = useCallback(async (name: string) => {
+    const nextState = addGithubRepositoryType(githubRepositoryTypesRef.current, name)
+    await persistGithubRepositoryTypes(nextState)
+  }, [persistGithubRepositoryTypes])
+
+  const handleAddAndAssignGithubRepositoryType = useCallback(async (
+    repository: GithubRepositoryData['starred'][number],
+    name: string,
+  ) => {
+    const now = new Date()
+    const typeKey = normalizeGithubRepositoryTypeName(name)
+    const withType = addGithubRepositoryType(githubRepositoryTypesRef.current, name, now)
+    const withAssignment = setGithubRepositoryTypeAssignment(
+      withType,
+      githubSettings.login || githubData?.login || '',
+      repository,
+      typeKey,
+      true,
+      now,
+    )
+    await persistGithubRepositoryTypes(withAssignment)
+  }, [githubData?.login, githubSettings.login, persistGithubRepositoryTypes])
+
+  const handleDeleteGithubRepositoryType = useCallback(async (typeKey: string) => {
+    try {
+      const nextState = deleteGithubRepositoryType(githubRepositoryTypesRef.current, typeKey)
+      await persistGithubRepositoryTypes(nextState)
+      setWorkspaceDialog({ type: 'github-settings' })
+    } catch {
+      showToast('仓库类型删除失败')
+    }
+  }, [persistGithubRepositoryTypes, showToast])
+
+  const handleGithubRepositoryTypeEmojiChange = useCallback(async (enabled: boolean) => {
+    const nextState = setGithubRepositoryTypeEmojiEnabled(
+      githubRepositoryTypesRef.current,
+      enabled,
+    )
+    await persistGithubRepositoryTypes(nextState)
+  }, [persistGithubRepositoryTypes])
+
+  const handleGithubRepositoryTypeAssignment = useCallback(async (
+    repository: GithubRepositoryData['starred'][number],
+    typeKey: string,
+    selected: boolean,
+  ) => {
+    const nextState = setGithubRepositoryTypeAssignment(
+      githubRepositoryTypesRef.current,
+      githubSettings.login || githubData?.login || '',
+      repository,
+      typeKey,
+      selected,
+    )
+    try {
+      await persistGithubRepositoryTypes(nextState)
+    } catch {
+      showToast('仓库类型关联保存失败')
+    }
+  }, [githubData?.login, githubSettings.login, persistGithubRepositoryTypes, showToast])
+
   const updateFallbackEmoji = useCallback((fallbackEmoji: boolean) => {
     const nextSettings = { ...uiSettings, fallbackEmoji }
     setUiSettings(nextSettings)
@@ -294,6 +505,14 @@ function App() {
       showToast('常用排序设置保存失败')
     })
   }, [showToast, uiSettings])
+
+  const updateGithubStarredSort = useCallback((githubStarredSort: GithubStarredSort) => {
+    setUiSettings((current) => {
+      const nextSettings = { ...current, githubStarredSort }
+      void saveUiSettings(nextSettings).catch(() => showToast('Github 排序保存失败'))
+      return nextSettings
+    })
+  }, [showToast])
 
   const markS3Dirty = useCallback(async () => {
     if (Date.now() < suppressS3DirtyUntilRef.current) {
@@ -361,6 +580,7 @@ function App() {
     setS3Operation('push')
 
     try {
+      await syncGithubMetadataWithS3(settings.config)
       const backup = await uploadWorkspaceSnapshot(settings.config, currentWorkspace)
       await updateS3SyncSettings({
         ...settings,
@@ -381,7 +601,7 @@ function App() {
       isS3SyncingRef.current = false
       setS3Operation(null)
     }
-  }, [showToast, updateS3SyncSettings])
+  }, [showToast, syncGithubMetadataWithS3, updateS3SyncSettings])
 
   const pullRemoteFromS3 = useCallback(async () => {
     if (isS3SyncingRef.current || !hasS3SyncSupport()) {
@@ -408,6 +628,7 @@ function App() {
         throw new Error('远端同步快照不存在')
       }
 
+      await syncGithubMetadataWithS3(settings.config)
       suppressS3DirtyUntilRef.current = Date.now() + 3000
       await applyRemoteWorkspaceBackup(remoteBackup)
       await reloadWorkspace()
@@ -430,7 +651,7 @@ function App() {
       isS3SyncingRef.current = false
       setS3Operation(null)
     }
-  }, [reloadWorkspace, showToast, updateS3SyncSettings])
+  }, [reloadWorkspace, showToast, syncGithubMetadataWithS3, updateS3SyncSettings])
 
   const performAutoS3Sync = useCallback(async () => {
     if (isS3SyncingRef.current || !hasS3SyncSupport()) {
@@ -447,6 +668,7 @@ function App() {
     isS3SyncingRef.current = true
 
     try {
+      await syncGithubMetadataWithS3(settings.config)
       const remoteBackup = await fetchRemoteWorkspaceBackup(settings.config)
 
       if (!remoteBackup) {
@@ -526,7 +748,7 @@ function App() {
       isS3SyncingRef.current = false
       setS3Operation(null)
     }
-  }, [reloadWorkspace, showToast, updateS3SyncSettings])
+  }, [reloadWorkspace, showToast, syncGithubMetadataWithS3, updateS3SyncSettings])
 
   const performS3Backup = useCallback(async () => {
     const currentWorkspace = workspaceRef.current
@@ -572,11 +794,15 @@ function App() {
 
     const bootstrap = async () => {
       try {
-        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings] = await Promise.all([
+        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypes] = await Promise.all([
           loadState(),
           getOpenTabs(),
           loadS3SyncSettings(),
           loadUiSettings(),
+          loadGithubSettings(),
+          loadGithubRepositoryCache(),
+          loadGithubStarHistory(),
+          loadGithubRepositoryTypeState(),
         ])
 
         if (!isMounted) {
@@ -586,7 +812,25 @@ function App() {
         setWorkspace(savedState)
         setBrowserTabs(liveTabs)
         setS3SyncSettings(savedS3SyncSettings)
-        setUiSettings(savedUiSettings)
+        const nextUiSettings = savedUiSettings.activeContent === 'github' && !savedGithubSettings.token
+          ? { ...savedUiSettings, activeContent: 'workspace' as const }
+          : savedUiSettings
+        setUiSettings(nextUiSettings)
+        setGithubSettings(savedGithubSettings)
+        githubStarHistoryRef.current = savedGithubStarHistory
+        setGithubStarHistory(savedGithubStarHistory)
+        githubRepositoryTypesRef.current = savedGithubRepositoryTypes
+        setGithubRepositoryTypes(savedGithubRepositoryTypes)
+        if (
+          savedGithubSettings.token
+          && cachedGithubData
+          && (!savedGithubSettings.login || cachedGithubData.login === savedGithubSettings.login)
+        ) {
+          setGithubData(cachedGithubData)
+        }
+        if (nextUiSettings.activeContent === 'github') {
+          void loadGithubRepositoryData(savedGithubSettings.token)
+        }
         setWorkspaceError(null)
       } catch (error) {
         if (!isMounted) {
@@ -604,7 +848,7 @@ function App() {
     return () => {
       isMounted = false
     }
-  }, [])
+  }, [loadGithubRepositoryData])
 
   useEffect(() => {
     if (!workspace || !hasLoadedRef.current) {
@@ -1531,6 +1775,7 @@ function App() {
                   onFallbackEmojiChange={updateFallbackEmoji}
                   onFrequentSortChange={updateFrequentSort}
                   onImport={() => backupFileInputRef.current?.click()}
+                  onOpenGithubSettings={() => setWorkspaceDialog({ type: 'github-settings' })}
                   onOpenS3Sync={() => setWorkspaceDialog({ type: 's3-sync' })}
                   onPullRemoteFromS3={() => void pullRemoteFromS3()}
                   onPushLocalToS3={() => void pushLocalToS3()}
@@ -1563,7 +1808,7 @@ function App() {
                   {workspace.spaces.map((space) => (
                     <SpaceCard
                       key={space.id}
-                      isActive={workspace.activeSpaceId === space.id}
+                      isActive={activeContent === 'workspace' && workspace.activeSpaceId === space.id}
                       isDeletingDisabled={workspace.spaces.length <= 1}
                       isMenuOpen={spaceMenuOpenId === space.id}
                       onDelete={() => {
@@ -1573,11 +1818,12 @@ function App() {
                       onOpenMenu={() =>
                         setSpaceMenuOpenId((current) => (current === space.id ? null : space.id))
                       }
-                      onSelect={() =>
+                      onSelect={() => {
+                        updateActiveContent('workspace')
                         setWorkspace((current) =>
                           current ? { ...current, activeSpaceId: space.id } : current,
                         )
-                      }
+                      }}
                       onStartRename={() => {
                         setSpaceMenuOpenId(null)
                         setWorkspaceDialog({ type: 'rename-space', spaceId: space.id })
@@ -1586,12 +1832,46 @@ function App() {
                     />
                   ))}
                 </SortableContext>
+                {githubSettings.token ? (
+                  <div className="mt-2 border-t border-black/6 pt-2">
+                    <button
+                      type="button"
+                      aria-current={activeContent === 'github' ? 'page' : undefined}
+                      onClick={handleSelectGithub}
+                      className={clsx(
+                        'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                        activeContent === 'github'
+                          ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
+                          : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
+                      )}
+                    >
+                      <GitBranch className="size-3.5 shrink-0" />
+                      <span className="truncate">Github</span>
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </div>
           </aside>
 
           <main id="main-content" className="h-screen min-h-0 overflow-hidden border-x border-black/7 bg-[var(--surface)]">
-            <div className="flex h-full min-h-0 flex-col overflow-hidden">
+            {activeContent === 'github' ? (
+              <GithubRepositoryView
+                data={githubData}
+                error={githubError}
+                history={githubStarHistory}
+                isLoading={isGithubLoading}
+                repositoryTypes={githubRepositoryTypes}
+                starredSort={uiSettings.githubStarredSort}
+                onAddRepositoryType={handleAddAndAssignGithubRepositoryType}
+                onRepositoryTypeChange={(repository, typeKey, selected) => {
+                  void handleGithubRepositoryTypeAssignment(repository, typeKey, selected)
+                }}
+                onStarredSortChange={updateGithubStarredSort}
+                onRefresh={() => void loadGithubRepositoryData(githubSettings.token)}
+              />
+            ) : (
+              <div className="flex h-full min-h-0 flex-col overflow-hidden">
               <header className="shrink-0 px-4 py-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -1693,7 +1973,8 @@ function App() {
                   </div>
                 )}
               </div>
-            </div>
+              </div>
+            )}
           </main>
 
           <aside className="flex h-screen min-h-0 flex-col overflow-hidden bg-[var(--sidebar)]">
@@ -1757,18 +2038,28 @@ function App() {
         <WorkspaceDialogModal
           activeSpace={activeSpace}
           dialog={workspaceDialog}
+          githubSettings={githubSettings}
+          githubRepositoryTypes={githubRepositoryTypes}
           workspace={workspace}
           onAddBookmark={handleAddBookmark}
           onAddGroup={handleAddGroup}
           onAddSpace={handleAddSpace}
-          onClose={() => setWorkspaceDialog(null)}
+          onClose={() => setWorkspaceDialog((current) =>
+            current?.type === 'delete-github-repository-type' ? { type: 'github-settings' } : null)}
           onDeleteBookmark={handleRemoveBookmark}
           onRequestDeleteBookmark={(groupId, bookmarkId) =>
             setWorkspaceDialog({ type: 'delete-bookmark', groupId, bookmarkId })
           }
           onDeleteGroup={handleDeleteGroup}
           onDeleteSpace={handleDeleteSpace}
+          onRemoveGithubSettings={handleRemoveGithubSettings}
+          onAddGithubRepositoryType={handleAddGithubRepositoryType}
+          onDeleteGithubRepositoryType={handleDeleteGithubRepositoryType}
+          onRequestDeleteGithubRepositoryType={(typeKey) =>
+            setWorkspaceDialog({ type: 'delete-github-repository-type', typeKey })}
+          onGithubRepositoryTypeEmojiChange={handleGithubRepositoryTypeEmojiChange}
           onResetBookmarkClickStats={resetBookmarkClickStats}
+          onSaveGithubSettings={handleSaveGithubSettings}
           onSaveS3SyncSettings={handleSaveS3SyncSettings}
           onRenameSpace={handleRenameSpace}
           onUpdateBookmark={handleUpdateBookmark}
@@ -1952,6 +2243,7 @@ function WorkspaceSettingsMenu({
   onFallbackEmojiChange,
   onFrequentSortChange,
   onImport,
+  onOpenGithubSettings,
   onOpenS3Sync,
   onPullRemoteFromS3,
   onPushLocalToS3,
@@ -1966,6 +2258,7 @@ function WorkspaceSettingsMenu({
   onFallbackEmojiChange: (enabled: boolean) => void
   onFrequentSortChange: (enabled: boolean) => void
   onImport: () => void
+  onOpenGithubSettings: () => void
   onOpenS3Sync: () => void
   onPullRemoteFromS3: () => void
   onPushLocalToS3: () => void
@@ -2069,20 +2362,7 @@ function WorkspaceSettingsMenu({
                 <Smile className="size-3.5" />
                 <span>回退emoji</span>
               </span>
-              <span
-                className={clsx(
-                  'relative h-4 w-7 shrink-0 rounded-full transition-colors',
-                  fallbackEmojiEnabled ? 'bg-[var(--accent)]' : 'bg-black/16',
-                )}
-                aria-hidden="true"
-              >
-                <span
-                  className={clsx(
-                    'absolute top-0.5 size-3 rounded-full bg-white shadow-sm transition-transform',
-                    fallbackEmojiEnabled ? 'translate-x-3.5' : 'translate-x-0.5',
-                  )}
-                />
-              </span>
+              <SwitchIndicator checked={fallbackEmojiEnabled} />
             </button>
             <button
               type="button"
@@ -2095,22 +2375,17 @@ function WorkspaceSettingsMenu({
                 <ArrowDownWideNarrow className="size-3.5" />
                 <span>常用排序</span>
               </span>
-              <span
-                className={clsx(
-                  'relative h-4 w-7 shrink-0 rounded-full transition-colors',
-                  frequentSortEnabled ? 'bg-[var(--accent)]' : 'bg-black/16',
-                )}
-                aria-hidden="true"
-              >
-                <span
-                  className={clsx(
-                    'absolute top-0.5 size-3 rounded-full bg-white shadow-sm transition-transform',
-                    frequentSortEnabled ? 'translate-x-3.5' : 'translate-x-0.5',
-                  )}
-                />
-              </span>
+              <SwitchIndicator checked={frequentSortEnabled} />
             </button>
           </div>
+          <MenuAction
+            icon={<GitBranch className="size-3.5" />}
+            label="Github配置"
+            onClick={() => {
+              setMenuPosition(null)
+              onOpenGithubSettings()
+            }}
+          />
           <MenuAction
             icon={<Cloud className="size-3.5" />}
             label="S3配置"
@@ -2199,7 +2474,7 @@ function GroupSection({
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
-    ...getGroupToneStyle(group.id),
+    ...groupToneStyle(group.id),
   }
 
   return (
@@ -2744,16 +3019,24 @@ type ComposerProps = {
 type WorkspaceDialogModalProps = {
   activeSpace: Space
   dialog: WorkspaceDialog
+  githubRepositoryTypes: GithubRepositoryTypeState
+  githubSettings: GithubSettings
   workspace: WorkspaceState
   onAddBookmark: (groupId: string, draft: BookmarkDraft) => void
   onAddGroup: (name: string) => void
   onAddSpace: (name: string) => void
+  onAddGithubRepositoryType: (name: string) => Promise<void>
   onClose: () => void
   onDeleteBookmark: (groupId: string, bookmarkId: string) => void
   onRequestDeleteBookmark: (groupId: string, bookmarkId: string) => void
   onDeleteGroup: (groupId: string) => void
   onDeleteSpace: (spaceId: string) => void
+  onDeleteGithubRepositoryType: (typeKey: string) => Promise<void>
+  onRequestDeleteGithubRepositoryType: (typeKey: string) => void
+  onGithubRepositoryTypeEmojiChange: (enabled: boolean) => Promise<void>
+  onRemoveGithubSettings: () => Promise<void>
   onResetBookmarkClickStats: (bookmarkId: string) => void
+  onSaveGithubSettings: (token: string) => Promise<void>
   onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
   onRenameSpace: (spaceId: string, name: string) => void
   onUpdateBookmark: (
@@ -2768,19 +3051,62 @@ type WorkspaceDialogModalProps = {
   isS3Busy: boolean
 }
 
+function DeleteConfirmation({
+  description,
+  message,
+  onCancel,
+  onDelete,
+}: {
+  description: string
+  message: string
+  onCancel: () => void
+  onDelete: () => void
+}) {
+  return (
+    <div>
+      <p className="text-[13px] leading-5 text-[var(--text-strong)]">{message}</p>
+      <p className="mt-1 text-[12px] leading-5 text-[var(--muted)]">{description}</p>
+      <div className="mt-3 flex items-center justify-end gap-1.5">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          onClick={onDelete}
+          className="inline-flex min-h-8 items-center rounded-md bg-red-600 px-2.5 text-[13px] font-medium text-white transition-[transform,filter] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:brightness-[1.03]"
+        >
+          删除
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function WorkspaceDialogModal({
   activeSpace,
   dialog,
+  githubRepositoryTypes,
+  githubSettings,
   workspace,
   onAddBookmark,
   onAddGroup,
   onAddSpace,
+  onAddGithubRepositoryType,
   onClose,
   onDeleteBookmark,
   onRequestDeleteBookmark,
   onDeleteGroup,
   onDeleteSpace,
+  onDeleteGithubRepositoryType,
+  onRequestDeleteGithubRepositoryType,
+  onGithubRepositoryTypeEmojiChange,
+  onRemoveGithubSettings,
   onResetBookmarkClickStats,
+  onSaveGithubSettings,
   onSaveS3SyncSettings,
   onRenameSpace,
   onUpdateBookmark,
@@ -2791,6 +3117,9 @@ function WorkspaceDialogModal({
   const deleteSpace = dialog.type === 'delete-space' ? findSpace(workspace, dialog.spaceId) : null
   const deleteGroup = dialog.type === 'delete-group' ? findGroup(activeSpace, dialog.groupId) : null
   const deleteBookmark = dialog.type === 'delete-bookmark' ? findBookmark(activeSpace, dialog.groupId, dialog.bookmarkId) : null
+  const deleteGithubRepositoryType = dialog.type === 'delete-github-repository-type'
+    ? githubRepositoryTypes.types[dialog.typeKey]
+    : null
   const editBookmark = dialog.type === 'edit-bookmark' ? findBookmark(activeSpace, dialog.groupId, dialog.bookmarkId) : null
   const bookmarkGroup = dialog.type === 'create-bookmark' ? findGroup(activeSpace, dialog.groupId) : null
 
@@ -2809,6 +3138,42 @@ function WorkspaceDialogModal({
         settings={s3SyncSettings}
         onCancel={onClose}
         onSave={onSaveS3SyncSettings}
+      />
+    )
+  }
+
+  if (dialog.type === 'github-settings') {
+    title = 'Github 配置'
+    body = (
+      <GithubSettingsPanel
+        repositoryTypes={githubRepositoryTypes}
+        settings={githubSettings}
+        onAddRepositoryType={onAddGithubRepositoryType}
+        onCancel={onClose}
+        onDeleteRepositoryType={onRequestDeleteGithubRepositoryType}
+        onEmojiEnabledChange={onGithubRepositoryTypeEmojiChange}
+        onRemove={onRemoveGithubSettings}
+        onSave={onSaveGithubSettings}
+      />
+    )
+  }
+
+  if (dialog.type === 'delete-github-repository-type' && deleteGithubRepositoryType && !deleteGithubRepositoryType.deleted) {
+    const assignmentCount = countGithubRepositoryTypeAssignments(
+      githubRepositoryTypes,
+      dialog.typeKey,
+    )
+    title = '删除仓库类型'
+    body = (
+      <DeleteConfirmation
+        message={`确定删除「${deleteGithubRepositoryType.name}」吗？`}
+        description={assignmentCount > 0
+          ? `这个类型已关联 ${assignmentCount} 个仓库，删除后会同时取消这些关联。`
+          : '删除后无法恢复。'}
+        onCancel={onClose}
+        onDelete={() => {
+          void onDeleteGithubRepositoryType(dialog.typeKey)
+        }}
       />
     )
   }
@@ -2900,26 +3265,12 @@ function WorkspaceDialogModal({
   if (dialog.type === 'delete-bookmark' && deleteBookmark) {
     title = '删除标签'
     body = (
-      <div>
-        <p className="text-[13px] leading-5 text-[var(--text-strong)]">确定删除「{deleteBookmark.bookmark.name}」吗？</p>
-        <p className="mt-1 text-[12px] leading-5 text-[var(--muted)]">只会删除保存的标签，不会关闭浏览器里已经打开的网页。</p>
-        <div className="mt-3 flex items-center justify-end gap-1.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            onClick={() => onDeleteBookmark(deleteBookmark.group.id, deleteBookmark.bookmark.id)}
-            className="inline-flex min-h-8 items-center rounded-md bg-red-600 px-2.5 text-[13px] font-medium text-white transition-[transform,filter] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:brightness-[1.03]"
-          >
-            删除
-          </button>
-        </div>
-      </div>
+      <DeleteConfirmation
+        message={`确定删除「${deleteBookmark.bookmark.name}」吗？`}
+        description="只会删除保存的标签，不会关闭浏览器里已经打开的网页。"
+        onCancel={onClose}
+        onDelete={() => onDeleteBookmark(deleteBookmark.group.id, deleteBookmark.bookmark.id)}
+      />
     )
   }
 
@@ -3385,7 +3736,7 @@ function SiteIconImage({
           className="flex size-6 shrink-0 items-center justify-center rounded-md bg-white/75 text-[17px] leading-none"
           aria-label={`${label} 的回退图标`}
         >
-          {fallbackEmojiFromLink(fallbackKey)}
+          {fallbackEmojiForKey(fallbackKey)}
         </div>
       )
     }
@@ -3466,30 +3817,6 @@ function formatTimestampGroupName(date: Date) {
   const pad = (value: number) => String(value).padStart(2, '0')
 
   return `${date.getFullYear()}年${pad(date.getMonth() + 1)}月${pad(date.getDate())}日${pad(date.getHours())}时${pad(date.getMinutes())}分${pad(date.getSeconds())}秒`
-}
-
-function getGroupToneStyle(groupId: string): CSSProperties {
-  let hash = 0
-  for (const character of groupId) {
-    hash = (hash * 31 + character.charCodeAt(0)) >>> 0
-  }
-
-  const tone = GROUP_TONES[hash % GROUP_TONES.length]
-  return {
-    '--group-background': tone.background,
-    '--group-label': tone.label,
-    '--group-accent': tone.accent,
-  } as CSSProperties
-}
-
-function fallbackEmojiFromLink(link: string) {
-  let hash = 2_166_136_261
-  for (const character of link) {
-    hash ^= character.codePointAt(0) ?? 0
-    hash = Math.imul(hash, 16_777_619)
-  }
-
-  return FALLBACK_EMOJIS[(hash >>> 0) % FALLBACK_EMOJIS.length]
 }
 
 async function isDefaultFavicon(image: HTMLImageElement, source: string) {

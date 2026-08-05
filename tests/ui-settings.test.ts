@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  loadUiSettings,
+  saveUiSettings,
+} from '../src/lib/persistence.ts'
+
+test('UI settings persist Github as the last active content and keep old settings compatible', async () => {
+  const values = new Map<string, string>()
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+      },
+    },
+  })
+
+  try {
+    values.set('mytab.uiSettings.v1', JSON.stringify({
+      fallbackEmoji: true,
+      frequentSort: false,
+    }))
+    const legacySettings = await loadUiSettings()
+    assert.equal(legacySettings.activeContent, 'workspace')
+    assert.deepEqual(legacySettings.githubStarredSort, { field: 'starredAt', direction: 'desc' })
+
+    await saveUiSettings({
+      activeContent: 'github',
+      fallbackEmoji: true,
+      frequentSort: false,
+      githubStarredSort: { field: 'trend', direction: 'asc' },
+    })
+    const savedSettings = await loadUiSettings()
+    assert.equal(savedSettings.activeContent, 'github')
+    assert.deepEqual(savedSettings.githubStarredSort, { field: 'trend', direction: 'asc' })
+  } finally {
+    if (originalWindow) {
+      Object.defineProperty(globalThis, 'window', originalWindow)
+    } else {
+      Reflect.deleteProperty(globalThis, 'window')
+    }
+  }
+})
