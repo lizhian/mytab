@@ -4,6 +4,8 @@ import {
   ArrowUp,
   ArrowUpDown,
   ChevronDown,
+  ChevronsDown,
+  ChevronsUp,
   ExternalLink,
   Pencil,
   Plus,
@@ -83,6 +85,11 @@ export function GitlabProjectView({
       return sort.direction === 'asc' ? comparison : -comparison
     })
   }, [data, searchQuery, sort])
+  const allProjects = data?.projects ?? []
+  const expandedProjectCount = allProjects.reduce(
+    (count, project) => count + (expandedProjectIds.has(project.id) ? 1 : 0),
+    0,
+  )
 
   const changeSort = (field: Sort['field']) => {
     setSort((current) => current.field === field
@@ -113,6 +120,29 @@ export function GitlabProjectView({
               className="h-8 w-full appearance-none rounded-md bg-transparent pl-3 pr-9 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] transition-[background-color] duration-200 focus:bg-[var(--panel)]"
             />
             <Search className="pointer-events-none absolute right-2 top-2 size-3.5 text-[var(--muted)]" aria-hidden="true" />
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label="收起所有 GitLab 仓库"
+              title="收起所有"
+              disabled={expandedProjectCount === 0}
+              onClick={() => setExpandedProjectIds(new Set())}
+              className="inline-flex size-8 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 enabled:active:scale-[0.95] enabled:hover:bg-[var(--panel)] enabled:hover:text-[var(--text-strong)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <ChevronsUp className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="展开所有 GitLab 仓库"
+              title="展开所有"
+              disabled={allProjects.length === 0 || expandedProjectCount === allProjects.length}
+              onClick={() => setExpandedProjectIds(new Set(allProjects.map((project) => project.id)))}
+              className="inline-flex size-8 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 enabled:active:scale-[0.95] enabled:hover:bg-[var(--panel)] enabled:hover:text-[var(--text-strong)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <ChevronsDown className="size-3.5" />
+            </button>
           </div>
 
           <button
@@ -169,12 +199,14 @@ export function GitlabProjectView({
                 </tr>
               </thead>
               <tbody>
-                {projects.map((project) => {
+                {projects.map((project, index) => {
                   const isExpanded = expandedProjectIds.has(project.id)
+                  const followsExpandedProject = index > 0
+                    && expandedProjectIds.has(projects[index - 1].id)
                   const detailsId = `gitlab-project-details-${config.id}-${project.id}`
                   return (
                     <Fragment key={project.id}>
-                      <tr className="group">
+                      <tr className={clsx('group', followsExpandedProject && '[&>td]:border-t-0')}>
                         <td className="border-t border-black/6 py-2.5 pr-3">
                           <div className="flex min-w-0 items-center gap-2">
                             <a
@@ -198,7 +230,7 @@ export function GitlabProjectView({
                                 else next.add(project.id)
                                 return next
                               })}
-                              className="ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 hover:bg-[var(--panel)] hover:text-[var(--text-strong)]"
+                              className="flex min-h-7 min-w-8 flex-1 items-center justify-end rounded-md text-[var(--muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
                             >
                               <ChevronDown className={clsx('size-3.5 transition-transform duration-200', isExpanded && 'rotate-180')} />
                             </button>

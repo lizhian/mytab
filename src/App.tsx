@@ -2916,61 +2916,13 @@ function SettingsView({
         <div className="flex min-h-8 items-center gap-2.5">
           <h2 className="text-[18px] font-semibold text-[var(--text-strong)]">设置</h2>
           <div className="rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)]">
-            5 组 / {10 + gitlabConfigs.length} 项
+            4 组 / {10 + gitlabConfigs.length} 项
           </div>
         </div>
       </header>
 
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 pb-3">
         <div className="space-y-3">
-          <SettingsSection count={2} title="通用" toneKey="settings-general">
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-2">
-              <SettingsToggle
-                checked={fallbackEmojiEnabled}
-                icon={<Smile className="size-4" />}
-                label="回退 emoji"
-                onChange={onFallbackEmojiChange}
-              />
-              <SettingsToggle
-                checked={frequentSortEnabled}
-                icon={<ArrowDownWideNarrow className="size-4" />}
-                label="常用排序"
-                onChange={onFrequentSortChange}
-              />
-            </div>
-          </SettingsSection>
-
-          <SettingsSection count={2} title="数据" toneKey="settings-data">
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-2">
-              <SettingsAction icon={<Upload className="size-4" />} label="导入" onClick={onImport} />
-              <SettingsAction icon={<Download className="size-4" />} label="导出" onClick={onExport} />
-            </div>
-          </SettingsSection>
-
-          <SettingsSection count={2} title="Github" toneKey="settings-github">
-            <GithubSettingsPanel
-              key={githubSettings.token ? 'configured' : 'unconfigured'}
-              emojiEnabled={githubRepositoryTypeEmojiEnabled}
-              repositoryTypes={githubRepositoryTypes}
-              settings={githubSettings}
-              onAddRepositoryType={onAddGithubRepositoryType}
-              onDeleteRepositoryType={onDeleteGithubRepositoryType}
-              onEmojiEnabledChange={onGithubRepositoryTypeEmojiChange}
-              onRemove={onRemoveGithubSettings}
-              onSave={onSaveGithubSettings}
-            />
-          </SettingsSection>
-
-          <SettingsSection count={gitlabConfigs.length} title="GitLab" toneKey="settings-gitlab">
-            <div className="rounded-md bg-white p-3 shadow-[var(--card-shadow)]">
-              <GitlabSettingsPanel
-                configs={gitlabConfigs}
-                onDelete={onDeleteGitlabConfig}
-                onSave={onSaveGitlabConfig}
-              />
-            </div>
-          </SettingsSection>
-
           <SettingsSection count={4} title="S3 同步" toneKey="settings-s3">
             <div className="rounded-md bg-white p-3 shadow-[var(--card-shadow)]">
               <S3SyncSettingsPanel
@@ -2998,6 +2950,49 @@ function SettingsView({
                 label={s3Operation === 'backup' ? '备份中' : '备份'}
                 onClick={onRunS3Backup}
               />
+            </div>
+          </SettingsSection>
+
+          <SettingsSection count={2} title="Github" toneKey="settings-github">
+            <GithubSettingsPanel
+              key={githubSettings.token ? 'configured' : 'unconfigured'}
+              emojiEnabled={githubRepositoryTypeEmojiEnabled}
+              repositoryTypes={githubRepositoryTypes}
+              settings={githubSettings}
+              onAddRepositoryType={onAddGithubRepositoryType}
+              onDeleteRepositoryType={onDeleteGithubRepositoryType}
+              onEmojiEnabledChange={onGithubRepositoryTypeEmojiChange}
+              onRemove={onRemoveGithubSettings}
+              onSave={onSaveGithubSettings}
+            />
+          </SettingsSection>
+
+          <SettingsSection count={gitlabConfigs.length} title="GitLab" toneKey="settings-gitlab">
+            <div className="rounded-md bg-white p-3 shadow-[var(--card-shadow)]">
+              <GitlabSettingsPanel
+                configs={gitlabConfigs}
+                onDelete={onDeleteGitlabConfig}
+                onSave={onSaveGitlabConfig}
+              />
+            </div>
+          </SettingsSection>
+
+          <SettingsSection count={4} title="其他" toneKey="settings-general">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-2">
+              <SettingsToggle
+                checked={fallbackEmojiEnabled}
+                icon={<Smile className="size-4" />}
+                label="回退 emoji"
+                onChange={onFallbackEmojiChange}
+              />
+              <SettingsToggle
+                checked={frequentSortEnabled}
+                icon={<ArrowDownWideNarrow className="size-4" />}
+                label="常用排序"
+                onChange={onFrequentSortChange}
+              />
+              <SettingsAction icon={<Upload className="size-4" />} label="导入" onClick={onImport} />
+              <SettingsAction icon={<Download className="size-4" />} label="导出" onClick={onExport} />
             </div>
           </SettingsSection>
         </div>
