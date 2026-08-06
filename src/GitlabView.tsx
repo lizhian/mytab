@@ -109,7 +109,10 @@ export function GitlabProjectView({
             {(data?.projects.length ?? 0).toLocaleString()} 个项目
           </span>
 
-          <div className="relative ml-auto min-w-32 flex-1" role="search">
+          <div
+            className="relative ml-auto min-w-32 basis-40 grow-0 shrink-0 transition-[flex-grow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-within:grow focus-within:shrink"
+            role="search"
+          >
             <label className="sr-only" htmlFor={`gitlab-project-search-${config.id}`}>搜索 GitLab 仓库</label>
             <input
               id={`gitlab-project-search-${config.id}`}
@@ -117,9 +120,11 @@ export function GitlabProjectView({
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder="搜索仓库"
-              className="h-8 w-full appearance-none rounded-md bg-transparent pl-3 pr-9 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] transition-[background-color] duration-200 focus:bg-[var(--panel)]"
+              className="h-8 w-full appearance-none rounded-md bg-transparent pl-3 pr-9 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] transition-[background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus:bg-[var(--panel)]"
             />
-            <Search className="pointer-events-none absolute right-2 top-2 size-3.5 text-[var(--muted)]" aria-hidden="true" />
+            <span className="pointer-events-none absolute right-0 top-0 inline-flex size-8 items-center justify-center text-[var(--muted)]">
+              <Search className="size-3.5" aria-hidden="true" />
+            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
