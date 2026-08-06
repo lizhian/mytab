@@ -39,6 +39,15 @@ test('UI settings persist the last active content and keep old settings compatib
 
     await saveUiSettings({ ...savedSettings, activeContent: 'settings' })
     assert.equal((await loadUiSettings()).activeContent, 'settings')
+
+    await saveUiSettings({
+      ...savedSettings,
+      activeContent: 'gitlab',
+      activeGitlabConfigId: 'company',
+    })
+    const gitlabSettings = await loadUiSettings()
+    assert.equal(gitlabSettings.activeContent, 'gitlab')
+    assert.equal(gitlabSettings.activeGitlabConfigId, 'company')
   } finally {
     if (originalWindow) {
       Object.defineProperty(globalThis, 'window', originalWindow)
