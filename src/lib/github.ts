@@ -5,6 +5,7 @@ const GITHUB_REST_URL = 'https://api.github.com'
 const GITHUB_HOST_PERMISSION = 'https://api.github.com/*'
 const GITHUB_API_VERSION = '2022-11-28'
 const FORK_COMPARE_CONCURRENCY = 4
+const USER_LIST_ITEMS_CONCURRENCY = 4
 
 export type GithubSettings = {
   token: string
@@ -37,6 +38,23 @@ export type GithubRepositoryData = {
   fetchedAt: number
   starred: GithubRepository[]
   owned: GithubRepository[]
+}
+
+export type GithubUserList = {
+  id: string
+  name: string
+  description?: string
+  isPrivate: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export type GithubUserListData = {
+  schemaVersion: 1
+  login: string
+  fetchedAt: number
+  lists: Record<string, GithubUserList>
+  repositoryListIds: Record<string, string[]>
 }
 
 type RepositoryNode = {
@@ -95,6 +113,83 @@ type CompareResponse = {
   behind_by: number
 }
 
+type UserListNode = {
+  id: string
+  name: string
+  description: string | null
+  isPrivate: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+type UserListsResponse = {
+  viewer: {
+    login: string
+    lists: {
+      nodes: UserListNode[]
+      pageInfo: PageInfo
+    }
+  }
+}
+
+type UserListItemsResponse = {
+  node: null | {
+    items: {
+      nodes: Array<null | { id: string }>
+      pageInfo: PageInfo
+    }
+  }
+}
+
+const userListFields = `
+  fragment GithubUserListFields on UserList {
+    id
+    name
+    description
+    isPrivate
+    createdAt
+    updatedAt
+  }
+`
+
+const userListsQuery = `
+  query GithubUserLists($after: String) {
+    viewer {
+      login
+      lists(first: 100, after: $after) {
+        nodes {
+          ...GithubUserListFields
+        }
+        pageInfo {
+          endCursor
+          hasNextPage
+        }
+      }
+    }
+  }
+  ${userListFields}
+`
+
+const userListItemsQuery = `
+  query GithubUserListItems($id: ID!, $after: String) {
+    node(id: $id) {
+      ... on UserList {
+        items(first: 100, after: $after) {
+          nodes {
+            ... on Repository {
+              id
+            }
+          }
+          pageInfo {
+            endCursor
+            hasNextPage
+          }
+        }
+      }
+    }
+  }
+`
+
 const repositoryFields = `
   fragment GithubRepositoryFields on Repository {
     id
@@ -127,7 +222,7 @@ const starredRepositoriesQuery = `
     viewer {
       login
       starredRepositories(
-        first: 50
+        first: 100
         after: $after
         orderBy: { field: STARRED_AT, direction: DESC }
       ) {
@@ -152,7 +247,7 @@ const ownedRepositoriesQuery = `
     viewer {
       login
       repositories(
-        first: 50
+        first: 100
         after: $after
         ownerAffiliations: [OWNER]
         orderBy: { field: PUSHED_AT, direction: DESC }
@@ -268,7 +363,7 @@ export async function requestGithubHostPermission() {
 export async function validateGithubToken(token: string) {
   const data = await githubGraphql<{ viewer: { login: string } }>(
     token,
-    'query ValidateGithubToken { viewer { login } }',
+    'query ValidateGithubToken { viewer { login lists(first: 1) { totalCount } } }',
   )
   return data.viewer.login
 }
@@ -285,6 +380,169 @@ export async function fetchGithubRepositories(token: string): Promise<GithubRepo
     fetchedAt: Date.now(),
     starred: starredResult.repositories,
     owned: ownedRepositories,
+  }
+}
+
+export async function fetchGithubUserLists(token: string): Promise<GithubUserListData> {
+  const { lists, login } = await fetchGithubUserListDefinitions(token)
+
+  const repositoryListIds: Record<string, string[]> = {}
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < lists.length) {
+      const list = lists[cursor]
+      cursor += 1
+      const repositoryIds = await fetchGithubUserListRepositoryIds(token, list.id)
+      repositoryIds.forEach((repositoryId) => {
+        repositoryListIds[repositoryId] = [...(repositoryListIds[repositoryId] ?? []), list.id]
+      })
+    }
+  }
+  await Promise.all(Array.from(
+    { length: Math.min(USER_LIST_ITEMS_CONCURRENCY, lists.length) },
+    () => worker(),
+  ))
+  Object.values(repositoryListIds).forEach((listIds) => listIds.sort())
+
+  return {
+    schemaVersion: 1,
+    login,
+    fetchedAt: Date.now(),
+    lists: Object.fromEntries(lists.map((list) => [list.id, list])),
+    repositoryListIds,
+  }
+}
+
+export async function createGithubUserList(token: string, name: string) {
+  const normalizedName = name.trim().normalize('NFKC')
+  if (!normalizedName) {
+    throw new Error('请输入仓库类型名称')
+  }
+
+  try {
+    return {
+      list: await createGithubUserListWithVisibility(token, normalizedName, true),
+      usedPublicFallback: false,
+    }
+  } catch (privateError) {
+    const refreshed = await fetchGithubUserListDefinitions(token)
+    const existing = refreshed.lists.filter(
+      (list) => normalizeGithubUserListName(list.name) === normalizeGithubUserListName(normalizedName),
+    )
+    if (existing.length === 1) {
+      return { list: existing[0], usedPublicFallback: false }
+    }
+    if (existing.length > 1) {
+      throw new Error('Github 中存在多个同名 List，请先处理重名', { cause: privateError })
+    }
+
+    try {
+      return {
+        list: await createGithubUserListWithVisibility(token, normalizedName, false),
+        usedPublicFallback: true,
+      }
+    } catch (publicError) {
+      throw new Error(
+        privateError instanceof Error ? privateError.message : 'Github List 创建失败',
+        { cause: publicError },
+      )
+    }
+  }
+}
+
+export async function deleteGithubUserList(token: string, listId: string) {
+  await githubGraphql(token, `
+    mutation DeleteGithubUserList($listId: ID!) {
+      deleteUserList(input: { listId: $listId }) {
+        user { login }
+      }
+    }
+  `, { listId })
+}
+
+export async function updateGithubUserListsForRepository(
+  token: string,
+  repositoryId: string,
+  listIds: string[],
+) {
+  const data = await githubGraphql<{
+    updateUserListsForItem: { lists: UserListNode[] | null }
+  }>(token, `
+    mutation UpdateGithubUserListsForRepository($itemId: ID!, $listIds: [ID!]!) {
+      updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) {
+        lists { ...GithubUserListFields }
+      }
+    }
+    ${userListFields}
+  `, { itemId: repositoryId, listIds: [...new Set(listIds)] })
+  if (!data.updateUserListsForItem.lists) {
+    throw new Error('Github 更新仓库 List 后未返回关联数据')
+  }
+  return data.updateUserListsForItem.lists.map(toGithubUserList)
+}
+
+export function normalizeGithubUserListName(name: string) {
+  return name.trim().normalize('NFKC').toLocaleLowerCase()
+}
+
+async function fetchGithubUserListDefinitions(token: string) {
+  const lists: GithubUserList[] = []
+  let login: string
+  let after: string | null = null
+  do {
+    const data: UserListsResponse = await githubGraphql<UserListsResponse>(token, userListsQuery, { after })
+    login = data.viewer.login
+    lists.push(...data.viewer.lists.nodes.map(toGithubUserList))
+    after = data.viewer.lists.pageInfo.hasNextPage
+      ? data.viewer.lists.pageInfo.endCursor
+      : null
+  } while (after)
+  return { lists, login }
+}
+
+async function fetchGithubUserListRepositoryIds(token: string, listId: string) {
+  const repositoryIds: string[] = []
+  let after: string | null = null
+  do {
+    const data: UserListItemsResponse = await githubGraphql<UserListItemsResponse>(
+      token,
+      userListItemsQuery,
+      { id: listId, after },
+    )
+    if (!data.node) {
+      throw new Error('Github List 不存在')
+    }
+    repositoryIds.push(...data.node.items.nodes.flatMap((node) => node?.id ? [node.id] : []))
+    after = data.node.items.pageInfo.hasNextPage ? data.node.items.pageInfo.endCursor : null
+  } while (after)
+  return repositoryIds
+}
+
+async function createGithubUserListWithVisibility(token: string, name: string, isPrivate: boolean) {
+  const data = await githubGraphql<{
+    createUserList: { list: UserListNode | null }
+  }>(token, `
+    mutation CreateGithubUserList($name: String!, $isPrivate: Boolean!) {
+      createUserList(input: { name: $name, isPrivate: $isPrivate }) {
+        list { ...GithubUserListFields }
+      }
+    }
+    ${userListFields}
+  `, { name, isPrivate })
+  if (!data.createUserList.list) {
+    throw new Error('Github 创建 List 后未返回数据')
+  }
+  return toGithubUserList(data.createUserList.list)
+}
+
+function toGithubUserList(list: UserListNode): GithubUserList {
+  return {
+    id: list.id,
+    name: list.name,
+    description: list.description ?? undefined,
+    isPrivate: list.isPrivate,
+    createdAt: list.createdAt,
+    updatedAt: list.updatedAt,
   }
 }
 

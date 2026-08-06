@@ -59,13 +59,18 @@ import { SwitchIndicator } from './SwitchIndicator'
 import {
   clearGithubSettings,
   clearGithubRepositoryCache,
+  createGithubUserList,
+  deleteGithubUserList,
   defaultGithubSettings,
   fetchGithubRepositories,
+  fetchGithubUserLists,
   loadGithubRepositoryCache,
   loadGithubSettings,
   requestGithubHostPermission,
+  normalizeGithubUserListName,
   saveGithubRepositoryCache,
   saveGithubSettings,
+  updateGithubUserListsForRepository,
   validateGithubToken,
   type GithubRepositoryData,
   type GithubSettings,
@@ -79,18 +84,30 @@ import {
   type GithubStarHistory,
 } from './lib/github-star-history'
 import {
-  addGithubRepositoryType,
-  countGithubRepositoryTypeAssignments,
-  deleteGithubRepositoryType,
-  emptyGithubRepositoryTypeState,
+  getActiveGithubRepositoryTypes as getLegacyGithubRepositoryTypes,
   loadGithubRepositoryTypeState,
   mergeGithubRepositoryTypeStates,
-  normalizeGithubRepositoryTypeName,
-  saveGithubRepositoryTypeState,
-  setGithubRepositoryTypeAssignment,
-  setGithubRepositoryTypeEmojiEnabled,
   type GithubRepositoryTypeState,
 } from './lib/github-repository-types'
+import {
+  addGithubUserListToSnapshot,
+  clearGithubUserListSnapshot,
+  clearLegacyGithubRepositoryTypeStorage,
+  countGithubRepositoryTypeAssignments,
+  emptyGithubUserListSnapshot,
+  isGithubUserListSnapshotFresh,
+  loadGithubRepositoryTypePreferences,
+  loadGithubUserListCleanupPending,
+  loadGithubUserListMigrationComplete,
+  loadGithubUserListSnapshot,
+  removeGithubUserListFromSnapshot,
+  saveGithubRepositoryTypePreferences,
+  saveGithubUserListCleanupPending,
+  saveGithubUserListSnapshot,
+  setGithubRepositoryListsInSnapshot,
+  type GithubRepositoryTypePreferences,
+  type GithubUserListSnapshot,
+} from './lib/github-user-lists'
 import {
   getOpenTabs,
   organizeOpenTabsByDomain,
@@ -135,15 +152,16 @@ import {
 } from './lib/click-stats'
 import {
   applyRemoteWorkspaceBackup,
+  deleteLegacyGithubRepositoryTypes,
   defaultS3SyncSettings,
   describeS3SyncStatus,
   fetchRemoteWorkspaceBackup,
+  fetchLegacyGithubRepositoryTypes,
   hasS3SyncSupport,
   isCompleteS3Config,
   loadS3SyncSettings,
   requestS3HostPermission,
   saveS3SyncSettings,
-  syncGithubRepositoryTypes,
   syncGithubStarHistory,
   testS3Config,
   uploadBackupOnly,
@@ -191,6 +209,16 @@ type WorkspaceDialog =
   | { type: 'delete-group'; groupId: string }
   | { type: 's3-sync' }
   | { type: 'github-settings' }
+  | { type: 'migrate-github-repository-types' }
+
+type GithubRepositoryTypeMigrationPreview = {
+  legacyState: GithubRepositoryTypeState
+  createCount: number
+  reuseCount: number
+  assignmentCount: number
+  skippedRepositoryCount: number
+  conflicts: string[]
+}
 
 const S3_AUTO_SYNC_INTERVAL_MS = 60_000
 
@@ -267,7 +295,14 @@ function App() {
   const [githubSettings, setGithubSettings] = useState<GithubSettings>(defaultGithubSettings)
   const [githubData, setGithubData] = useState<GithubRepositoryData | null>(null)
   const [githubStarHistory, setGithubStarHistory] = useState<GithubStarHistory>(emptyGithubStarHistory)
-  const [githubRepositoryTypes, setGithubRepositoryTypes] = useState<GithubRepositoryTypeState>(emptyGithubRepositoryTypeState)
+  const [githubRepositoryTypes, setGithubRepositoryTypes] = useState<GithubUserListSnapshot>(emptyGithubUserListSnapshot)
+  const [githubRepositoryTypePreferences, setGithubRepositoryTypePreferences] = useState<GithubRepositoryTypePreferences>({
+    schemaVersion: 1,
+    emojiEnabled: false,
+  })
+  const [pendingGithubRepositoryTypeIds, setPendingGithubRepositoryTypeIds] = useState<Set<string>>(() => new Set())
+  const [githubRepositoryTypeMigration, setGithubRepositoryTypeMigration] = useState<GithubRepositoryTypeMigrationPreview | null>(null)
+  const [isGithubRepositoryTypeMigrating, setIsGithubRepositoryTypeMigrating] = useState(false)
   const [githubError, setGithubError] = useState<string | null>(null)
   const [isGithubLoading, setIsGithubLoading] = useState(false)
   const [uiSettings, setUiSettings] = useState<UiSettings>(defaultUiSettings)
@@ -277,10 +312,18 @@ function App() {
   const isS3SyncingRef = useRef(false)
   const githubRequestIdRef = useRef(0)
   const githubRefreshStartedRef = useRef(false)
+  const githubRefreshPromiseRef = useRef<Promise<void> | null>(null)
   const suppressS3DirtyUntilRef = useRef(0)
   const workspaceRef = useRef<WorkspaceState | null>(null)
   const githubStarHistoryRef = useRef<GithubStarHistory>(emptyGithubStarHistory())
-  const githubRepositoryTypesRef = useRef<GithubRepositoryTypeState>(emptyGithubRepositoryTypeState())
+  const githubRepositoryTypesRef = useRef<GithubUserListSnapshot>(emptyGithubUserListSnapshot())
+  const githubListRequestIdRef = useRef(0)
+  const githubListRefreshPromiseRef = useRef<Promise<GithubUserListSnapshot> | null>(null)
+  const githubRepositoryTypeQueuesRef = useRef(new Map<string, Promise<void>>())
+  const legacyGithubRepositoryTypesRef = useRef<GithubRepositoryTypeState | null>(null)
+  const githubRepositoryTypeMigrationPreparedRef = useRef('')
+  const githubRepositoryTypeCleanupAttemptedRef = useRef(false)
+  const githubRepositoryTypeMigrationCompleteRef = useRef(false)
   const backupFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const sensors = useSensors(
@@ -327,69 +370,121 @@ function App() {
     await saveGithubStarHistory(history)
   }, [])
 
-  const persistGithubRepositoryTypes = useCallback(async (state: GithubRepositoryTypeState) => {
-    githubRepositoryTypesRef.current = state
-    setGithubRepositoryTypes(state)
-    await saveGithubRepositoryTypeState(state)
+  const persistGithubRepositoryTypes = useCallback(async (snapshot: GithubUserListSnapshot) => {
+    githubRepositoryTypesRef.current = snapshot
+    setGithubRepositoryTypes(snapshot)
+    await saveGithubUserListSnapshot(snapshot)
   }, [])
 
   const syncGithubMetadataWithS3 = useCallback(async (config: S3SyncConfig) => {
-    const [syncedHistory, syncedTypes] = await Promise.all([
-      syncGithubStarHistory(config, githubStarHistoryRef.current),
-      syncGithubRepositoryTypes(config, githubRepositoryTypesRef.current),
-    ])
+    const syncedHistory = await syncGithubStarHistory(config, githubStarHistoryRef.current)
     const mergedWithLatestLocal = mergeGithubStarHistories(
       syncedHistory,
       githubStarHistoryRef.current,
     )
-    const mergedTypesWithLatestLocal = mergeGithubRepositoryTypeStates(
-      syncedTypes,
-      githubRepositoryTypesRef.current,
-    )
-    await Promise.all([
-      persistGithubStarHistory(mergedWithLatestLocal),
-      persistGithubRepositoryTypes(mergedTypesWithLatestLocal),
-    ])
-  }, [persistGithubRepositoryTypes, persistGithubStarHistory])
+    await persistGithubStarHistory(mergedWithLatestLocal)
+  }, [persistGithubStarHistory])
+
+  const refreshGithubUserLists = useCallback(async (token: string, force = false) => {
+    const login = githubRepositoryTypesRef.current.login
+    if (!force && isGithubUserListSnapshotFresh(githubRepositoryTypesRef.current, login)) {
+      return githubRepositoryTypesRef.current
+    }
+    if (githubListRefreshPromiseRef.current) {
+      return githubListRefreshPromiseRef.current
+    }
+
+    const requestId = ++githubListRequestIdRef.current
+    const promise = fetchGithubUserLists(token)
+      .then(async (snapshot) => {
+        if (githubListRequestIdRef.current === requestId) {
+          await persistGithubRepositoryTypes(snapshot)
+        }
+        return snapshot
+      })
+      .finally(() => {
+        if (githubListRefreshPromiseRef.current === promise) {
+          githubListRefreshPromiseRef.current = null
+        }
+      })
+    githubListRefreshPromiseRef.current = promise
+    return promise
+  }, [persistGithubRepositoryTypes])
+
+  const ensureFreshGithubUserLists = useCallback(async () => {
+    const token = githubSettings.token
+    if (!token) {
+      throw new Error('请先配置 Github Token')
+    }
+    return refreshGithubUserLists(token)
+  }, [githubSettings.token, refreshGithubUserLists])
+
+  const enqueueGithubRepositoryTypeWrite = useCallback((repositoryId: string, operation: () => Promise<void>) => {
+    const previous = githubRepositoryTypeQueuesRef.current.get(repositoryId) ?? Promise.resolve()
+    setPendingGithubRepositoryTypeIds((current) => new Set(current).add(repositoryId))
+    const task = previous.catch(() => undefined).then(operation)
+    githubRepositoryTypeQueuesRef.current.set(repositoryId, task)
+    return task.finally(() => {
+      if (githubRepositoryTypeQueuesRef.current.get(repositoryId) === task) {
+        githubRepositoryTypeQueuesRef.current.delete(repositoryId)
+        setPendingGithubRepositoryTypeIds((current) => {
+          const next = new Set(current)
+          next.delete(repositoryId)
+          return next
+        })
+      }
+    })
+  }, [])
 
   const loadGithubRepositoryData = useCallback(async (token: string) => {
     if (!token.trim()) {
       return
+    }
+    if (githubRefreshPromiseRef.current) {
+      return githubRefreshPromiseRef.current
     }
 
     githubRefreshStartedRef.current = true
     const requestId = ++githubRequestIdRef.current
     setIsGithubLoading(true)
     setGithubError(null)
-    try {
-      const data = await fetchGithubRepositories(token)
-      if (githubRequestIdRef.current !== requestId) {
-        return
-      }
-      setGithubData(data)
-      setGithubSettings((current) => ({ ...current, login: data.login }))
-      void saveGithubRepositoryCache(data).catch(() => undefined)
-      const nextHistory = recordGithubStarCounts(
-        githubStarHistoryRef.current,
-        data.login,
-        data.starred,
-        new Date(data.fetchedAt),
-      )
+    const promise = (async () => {
       try {
-        await persistGithubStarHistory(nextHistory)
-      } catch {
-        showToast('Star 趋势保存失败')
+        const data = await fetchGithubRepositories(token)
+        if (githubRequestIdRef.current !== requestId) {
+          return
+        }
+        setGithubData(data)
+        setGithubSettings((current) => ({ ...current, login: data.login }))
+        void saveGithubRepositoryCache(data).catch(() => undefined)
+        const nextHistory = recordGithubStarCounts(
+          githubStarHistoryRef.current,
+          data.login,
+          data.starred,
+          new Date(data.fetchedAt),
+        )
+        try {
+          await persistGithubStarHistory(nextHistory)
+        } catch {
+          showToast('Star 趋势保存失败')
+        }
+      } catch (error) {
+        if (githubRequestIdRef.current !== requestId) {
+          return
+        }
+        setGithubError(error instanceof Error ? error.message : 'Github 仓库加载失败')
+      } finally {
+        if (githubRequestIdRef.current === requestId) {
+          setIsGithubLoading(false)
+        }
       }
-    } catch (error) {
-      if (githubRequestIdRef.current !== requestId) {
-        return
+    })().finally(() => {
+      if (githubRefreshPromiseRef.current === promise) {
+        githubRefreshPromiseRef.current = null
       }
-      setGithubError(error instanceof Error ? error.message : 'Github 仓库加载失败')
-    } finally {
-      if (githubRequestIdRef.current === requestId) {
-        setIsGithubLoading(false)
-      }
-    }
+    })
+    githubRefreshPromiseRef.current = promise
+    return promise
   }, [persistGithubStarHistory, showToast])
 
   const handleSaveGithubSettings = useCallback(async (token: string) => {
@@ -401,21 +496,33 @@ function App() {
     const login = await validateGithubToken(token)
     const nextSettings = { token: token.trim(), login }
     await saveGithubSettings(nextSettings)
-    await clearGithubRepositoryCache()
+    await Promise.all([clearGithubRepositoryCache(), clearGithubUserListSnapshot()])
+    githubRequestIdRef.current += 1
+    githubRefreshPromiseRef.current = null
+    githubListRequestIdRef.current += 1
+    githubListRefreshPromiseRef.current = null
+    githubRepositoryTypesRef.current = emptyGithubUserListSnapshot(login)
+    setGithubRepositoryTypes(githubRepositoryTypesRef.current)
     githubRefreshStartedRef.current = false
     setGithubSettings(nextSettings)
     setGithubData(null)
     setGithubError(null)
     updateActiveContent('github')
     void loadGithubRepositoryData(nextSettings.token)
-  }, [loadGithubRepositoryData, updateActiveContent])
+    void refreshGithubUserLists(nextSettings.token, true).catch(() => showToast('Github Lists 加载失败'))
+  }, [loadGithubRepositoryData, refreshGithubUserLists, showToast, updateActiveContent])
 
   const handleRemoveGithubSettings = useCallback(async () => {
-    await Promise.all([clearGithubSettings(), clearGithubRepositoryCache()])
+    await Promise.all([clearGithubSettings(), clearGithubRepositoryCache(), clearGithubUserListSnapshot()])
     githubRequestIdRef.current += 1
+    githubRefreshPromiseRef.current = null
+    githubListRequestIdRef.current += 1
+    githubListRefreshPromiseRef.current = null
     githubRefreshStartedRef.current = false
     setGithubSettings(defaultGithubSettings())
     setGithubData(null)
+    githubRepositoryTypesRef.current = emptyGithubUserListSnapshot()
+    setGithubRepositoryTypes(githubRepositoryTypesRef.current)
     setGithubError(null)
     setIsGithubLoading(false)
     updateActiveContent('workspace')
@@ -426,67 +533,196 @@ function App() {
     if (!githubRefreshStartedRef.current && !isGithubLoading) {
       void loadGithubRepositoryData(githubSettings.token)
     }
-  }, [githubSettings.token, isGithubLoading, loadGithubRepositoryData, updateActiveContent])
+    void refreshGithubUserLists(githubSettings.token).catch(() => showToast('Github Lists 加载失败'))
+  }, [githubSettings.token, isGithubLoading, loadGithubRepositoryData, refreshGithubUserLists, showToast, updateActiveContent])
 
   const handleAddGithubRepositoryType = useCallback(async (name: string) => {
-    const nextState = addGithubRepositoryType(githubRepositoryTypesRef.current, name)
-    await persistGithubRepositoryTypes(nextState)
-  }, [persistGithubRepositoryTypes])
+    await ensureFreshGithubUserLists()
+    const result = await createGithubUserList(githubSettings.token, name)
+    await persistGithubRepositoryTypes(addGithubUserListToSnapshot(githubRepositoryTypesRef.current, result.list))
+    if (result.usedPublicFallback) {
+      showToast('Github 不支持创建私有 List，已创建公开 List')
+    }
+  }, [ensureFreshGithubUserLists, githubSettings.token, persistGithubRepositoryTypes, showToast])
 
   const handleAddAndAssignGithubRepositoryType = useCallback(async (
     repository: GithubRepositoryData['starred'][number],
     name: string,
   ) => {
-    const now = new Date()
-    const typeKey = normalizeGithubRepositoryTypeName(name)
-    const withType = addGithubRepositoryType(githubRepositoryTypesRef.current, name, now)
-    const withAssignment = setGithubRepositoryTypeAssignment(
-      withType,
-      githubSettings.login || githubData?.login || '',
-      repository,
-      typeKey,
-      true,
-      now,
-    )
-    await persistGithubRepositoryTypes(withAssignment)
-  }, [githubData?.login, githubSettings.login, persistGithubRepositoryTypes])
+    return enqueueGithubRepositoryTypeWrite(repository.id, async () => {
+      await ensureFreshGithubUserLists()
+      const result = await createGithubUserList(githubSettings.token, name)
+      await persistGithubRepositoryTypes(addGithubUserListToSnapshot(githubRepositoryTypesRef.current, result.list))
+      if (result.usedPublicFallback) {
+        showToast('Github 不支持创建私有 List，已创建公开 List')
+      }
+      const currentListIds = githubRepositoryTypesRef.current.repositoryListIds[repository.id] ?? []
+      const lists = await updateGithubUserListsForRepository(
+        githubSettings.token,
+        repository.id,
+        [...currentListIds, result.list.id],
+      )
+      await persistGithubRepositoryTypes(
+        setGithubRepositoryListsInSnapshot(githubRepositoryTypesRef.current, repository.id, lists),
+      )
+    })
+  }, [enqueueGithubRepositoryTypeWrite, ensureFreshGithubUserLists, githubSettings.token, persistGithubRepositoryTypes, showToast])
 
   const handleDeleteGithubRepositoryType = useCallback(async (typeKey: string) => {
     try {
-      const nextState = deleteGithubRepositoryType(githubRepositoryTypesRef.current, typeKey)
-      await persistGithubRepositoryTypes(nextState)
+      await ensureFreshGithubUserLists()
+      await deleteGithubUserList(githubSettings.token, typeKey)
+      await persistGithubRepositoryTypes(removeGithubUserListFromSnapshot(githubRepositoryTypesRef.current, typeKey))
       setWorkspaceDialog({ type: 'github-settings' })
-    } catch {
-      showToast('仓库类型删除失败')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '仓库类型删除失败')
     }
-  }, [persistGithubRepositoryTypes, showToast])
+  }, [ensureFreshGithubUserLists, githubSettings.token, persistGithubRepositoryTypes, showToast])
 
   const handleGithubRepositoryTypeEmojiChange = useCallback(async (enabled: boolean) => {
-    const nextState = setGithubRepositoryTypeEmojiEnabled(
-      githubRepositoryTypesRef.current,
-      enabled,
-    )
-    await persistGithubRepositoryTypes(nextState)
-  }, [persistGithubRepositoryTypes])
+    const preferences = { schemaVersion: 1 as const, emojiEnabled: enabled }
+    await saveGithubRepositoryTypePreferences(preferences)
+    setGithubRepositoryTypePreferences(preferences)
+  }, [])
 
   const handleGithubRepositoryTypeAssignment = useCallback(async (
     repository: GithubRepositoryData['starred'][number],
     typeKey: string,
     selected: boolean,
   ) => {
-    const nextState = setGithubRepositoryTypeAssignment(
-      githubRepositoryTypesRef.current,
-      githubSettings.login || githubData?.login || '',
-      repository,
-      typeKey,
-      selected,
-    )
-    try {
-      await persistGithubRepositoryTypes(nextState)
-    } catch {
-      showToast('仓库类型关联保存失败')
+    void enqueueGithubRepositoryTypeWrite(repository.id, async () => {
+      try {
+        await ensureFreshGithubUserLists()
+        const currentListIds = githubRepositoryTypesRef.current.repositoryListIds[repository.id] ?? []
+        const nextListIds = selected
+          ? [...new Set([...currentListIds, typeKey])]
+          : currentListIds.filter((listId) => listId !== typeKey)
+        const lists = await updateGithubUserListsForRepository(
+          githubSettings.token,
+          repository.id,
+          nextListIds,
+        )
+        await persistGithubRepositoryTypes(
+          setGithubRepositoryListsInSnapshot(githubRepositoryTypesRef.current, repository.id, lists),
+        )
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '仓库类型关联保存失败')
+      }
+    })
+  }, [enqueueGithubRepositoryTypeWrite, ensureFreshGithubUserLists, githubSettings.token, persistGithubRepositoryTypes, showToast])
+
+  const handleMigrateGithubRepositoryTypes = useCallback(async () => {
+    const migration = githubRepositoryTypeMigration
+    if (!migration || migration.conflicts.length > 0 || isGithubRepositoryTypeMigrating) {
+      return
     }
-  }, [githubData?.login, githubSettings.login, persistGithubRepositoryTypes, showToast])
+
+    setIsGithubRepositoryTypeMigrating(true)
+    try {
+      await ensureFreshGithubUserLists()
+      const legacyTypes = getLegacyGithubRepositoryTypes(migration.legacyState)
+      const listIdByLegacyKey = new Map<string, string>()
+      let publicFallbackCount = 0
+
+      for (const legacyType of legacyTypes) {
+        const matches = Object.values(githubRepositoryTypesRef.current.lists).filter(
+          (list) => normalizeGithubUserListName(list.name) === legacyType.key,
+        )
+        if (matches.length > 1) {
+          throw new Error(`Github 中存在多个同名 List：${legacyType.name}`)
+        }
+        if (matches.length === 1) {
+          listIdByLegacyKey.set(legacyType.key, matches[0].id)
+          continue
+        }
+        const created = await createGithubUserList(githubSettings.token, legacyType.name)
+        publicFallbackCount += Number(created.usedPublicFallback)
+        listIdByLegacyKey.set(legacyType.key, created.list.id)
+        await persistGithubRepositoryTypes(
+          addGithubUserListToSnapshot(githubRepositoryTypesRef.current, created.list),
+        )
+      }
+
+      const account = migration.legacyState.accounts[githubSettings.login.trim().toLowerCase()]
+      const starredIds = new Set((githubData?.starred ?? []).map((repository) => repository.id))
+      const repositories = Object.entries(account?.repositories ?? {})
+        .filter(([repositoryId, repository]) => starredIds.has(repositoryId) && repository.assignments.length > 0)
+      const updates: Array<{ repositoryId: string; lists: Awaited<ReturnType<typeof updateGithubUserListsForRepository>> }> = []
+      const failures: unknown[] = []
+      let cursor = 0
+      const worker = async () => {
+        while (cursor < repositories.length) {
+          const [repositoryId, repository] = repositories[cursor]
+          cursor += 1
+          const migratedListIds = repository.assignments.flatMap((legacyKey) => {
+            const listId = listIdByLegacyKey.get(legacyKey)
+            return listId ? [listId] : []
+          })
+          if (migratedListIds.length === 0) {
+            continue
+          }
+          try {
+            const currentListIds = githubRepositoryTypesRef.current.repositoryListIds[repositoryId] ?? []
+            const lists = await updateGithubUserListsForRepository(
+              githubSettings.token,
+              repositoryId,
+              [...new Set([...currentListIds, ...migratedListIds])],
+            )
+            updates.push({ repositoryId, lists })
+          } catch (error) {
+            failures.push(error)
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(3, repositories.length) }, () => worker()))
+
+      let snapshot = githubRepositoryTypesRef.current
+      updates.forEach((update) => {
+        snapshot = setGithubRepositoryListsInSnapshot(snapshot, update.repositoryId, update.lists)
+      })
+      await persistGithubRepositoryTypes(snapshot)
+      if (failures.length > 0) {
+        throw new Error(`${failures.length} 个仓库关联迁移失败，可再次运行迁移`)
+      }
+
+      await clearLegacyGithubRepositoryTypeStorage()
+      legacyGithubRepositoryTypesRef.current = null
+      githubRepositoryTypeMigrationCompleteRef.current = true
+      setGithubRepositoryTypeMigration(null)
+      setWorkspaceDialog(null)
+
+      if (isCompleteS3Config(s3SyncSettings.config)) {
+        try {
+          await deleteLegacyGithubRepositoryTypes(s3SyncSettings.config)
+          await saveGithubUserListCleanupPending(false)
+        } catch {
+          await saveGithubUserListCleanupPending(true)
+          showToast('迁移完成，旧 S3 仓库类型数据将在下次启动继续清理')
+          return
+        }
+      } else {
+        await saveGithubUserListCleanupPending(true)
+      }
+
+      showToast(publicFallbackCount > 0
+        ? `迁移完成，${publicFallbackCount} 个类型已降级为公开 List`
+        : '仓库类型已迁移到 Github Lists')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '仓库类型迁移失败')
+    } finally {
+      setIsGithubRepositoryTypeMigrating(false)
+    }
+  }, [
+    ensureFreshGithubUserLists,
+    githubData,
+    githubRepositoryTypeMigration,
+    githubSettings.login,
+    githubSettings.token,
+    isGithubRepositoryTypeMigrating,
+    persistGithubRepositoryTypes,
+    s3SyncSettings.config,
+    showToast,
+  ])
 
   const updateFallbackEmoji = useCallback((fallbackEmoji: boolean) => {
     const nextSettings = { ...uiSettings, fallbackEmoji }
@@ -794,7 +1030,7 @@ function App() {
 
     const bootstrap = async () => {
       try {
-        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypes] = await Promise.all([
+        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypes, savedGithubRepositoryTypePreferences, legacyGithubRepositoryTypes, githubRepositoryTypeMigrationComplete] = await Promise.all([
           loadState(),
           getOpenTabs(),
           loadS3SyncSettings(),
@@ -802,7 +1038,10 @@ function App() {
           loadGithubSettings(),
           loadGithubRepositoryCache(),
           loadGithubStarHistory(),
+          loadGithubUserListSnapshot(),
+          loadGithubRepositoryTypePreferences(),
           loadGithubRepositoryTypeState(),
+          loadGithubUserListMigrationComplete(),
         ])
 
         if (!isMounted) {
@@ -819,17 +1058,21 @@ function App() {
         setGithubSettings(savedGithubSettings)
         githubStarHistoryRef.current = savedGithubStarHistory
         setGithubStarHistory(savedGithubStarHistory)
-        githubRepositoryTypesRef.current = savedGithubRepositoryTypes
-        setGithubRepositoryTypes(savedGithubRepositoryTypes)
+        const matchingGithubRepositoryTypes = savedGithubRepositoryTypes
+          && (!savedGithubSettings.login || savedGithubRepositoryTypes.login === savedGithubSettings.login)
+          ? savedGithubRepositoryTypes
+          : emptyGithubUserListSnapshot(savedGithubSettings.login)
+        githubRepositoryTypesRef.current = matchingGithubRepositoryTypes
+        setGithubRepositoryTypes(matchingGithubRepositoryTypes)
+        setGithubRepositoryTypePreferences(savedGithubRepositoryTypePreferences)
+        legacyGithubRepositoryTypesRef.current = legacyGithubRepositoryTypes
+        githubRepositoryTypeMigrationCompleteRef.current = githubRepositoryTypeMigrationComplete
         if (
           savedGithubSettings.token
           && cachedGithubData
           && (!savedGithubSettings.login || cachedGithubData.login === savedGithubSettings.login)
         ) {
           setGithubData(cachedGithubData)
-        }
-        if (nextUiSettings.activeContent === 'github') {
-          void loadGithubRepositoryData(savedGithubSettings.token)
         }
         setWorkspaceError(null)
       } catch (error) {
@@ -848,7 +1091,22 @@ function App() {
     return () => {
       isMounted = false
     }
-  }, [loadGithubRepositoryData])
+  }, [])
+
+  useEffect(() => {
+    if (!isReady || uiSettings.activeContent !== 'github' || !githubSettings.token) {
+      return
+    }
+    void loadGithubRepositoryData(githubSettings.token)
+    void refreshGithubUserLists(githubSettings.token).catch(() => showToast('Github Lists 加载失败'))
+  }, [
+    githubSettings.token,
+    isReady,
+    loadGithubRepositoryData,
+    refreshGithubUserLists,
+    showToast,
+    uiSettings.activeContent,
+  ])
 
   useEffect(() => {
     if (!workspace || !hasLoadedRef.current) {
@@ -858,6 +1116,91 @@ function App() {
     workspaceRef.current = workspace
     void saveState(workspace)
   }, [workspace])
+
+  useEffect(() => {
+    const refreshOnFocus = () => {
+      if (uiSettings.activeContent !== 'github' || !githubSettings.token) {
+        return
+      }
+      void refreshGithubUserLists(githubSettings.token).catch(() => showToast('Github Lists 加载失败'))
+    }
+    window.addEventListener('focus', refreshOnFocus)
+    return () => window.removeEventListener('focus', refreshOnFocus)
+  }, [githubSettings.token, refreshGithubUserLists, showToast, uiSettings.activeContent])
+
+  useEffect(() => {
+    if (githubRepositoryTypeCleanupAttemptedRef.current || !isCompleteS3Config(s3SyncSettings.config)) {
+      return
+    }
+    githubRepositoryTypeCleanupAttemptedRef.current = true
+    void loadGithubUserListCleanupPending().then(async (pending) => {
+      if (!pending) {
+        return
+      }
+      try {
+        await deleteLegacyGithubRepositoryTypes(s3SyncSettings.config)
+        await saveGithubUserListCleanupPending(false)
+        showToast('旧 S3 仓库类型数据已清理')
+      } catch {
+        githubRepositoryTypeCleanupAttemptedRef.current = false
+      }
+    })
+  }, [s3SyncSettings.config, showToast])
+
+  useEffect(() => {
+    const login = githubSettings.login.trim().toLowerCase()
+    if (
+      !login
+      || !githubData
+      || githubRepositoryTypes.fetchedAt === 0
+      || githubRepositoryTypeMigrationCompleteRef.current
+      || githubRepositoryTypeMigrationPreparedRef.current === login
+    ) {
+      return
+    }
+
+    githubRepositoryTypeMigrationPreparedRef.current = login
+    void (async () => {
+      try {
+        let legacy = legacyGithubRepositoryTypesRef.current
+        if (isCompleteS3Config(s3SyncSettings.config)) {
+          const remote = await fetchLegacyGithubRepositoryTypes(s3SyncSettings.config)
+          if (remote) {
+            legacy = legacy ? mergeGithubRepositoryTypeStates(legacy, remote) : remote
+          }
+        }
+        if (!legacy || getLegacyGithubRepositoryTypes(legacy).length === 0) {
+          await clearLegacyGithubRepositoryTypeStorage()
+          legacyGithubRepositoryTypesRef.current = null
+          githubRepositoryTypeMigrationCompleteRef.current = true
+          if (isCompleteS3Config(s3SyncSettings.config)) {
+            try {
+              await deleteLegacyGithubRepositoryTypes(s3SyncSettings.config)
+              await saveGithubUserListCleanupPending(false)
+            } catch {
+              await saveGithubUserListCleanupPending(true)
+            }
+          } else {
+            await saveGithubUserListCleanupPending(true)
+          }
+          return
+        }
+
+        legacyGithubRepositoryTypesRef.current = legacy
+        const preview = buildGithubRepositoryTypeMigrationPreview(
+          legacy,
+          githubRepositoryTypes,
+          githubData,
+          login,
+        )
+        setGithubRepositoryTypeMigration(preview)
+        setWorkspaceDialog((current) => current ?? { type: 'migrate-github-repository-types' })
+      } catch (error) {
+        githubRepositoryTypeMigrationPreparedRef.current = ''
+        showToast(error instanceof Error ? error.message : '旧仓库类型数据读取失败')
+      }
+    })()
+  }, [githubData, githubRepositoryTypes, githubSettings.login, s3SyncSettings.config, showToast])
 
   useEffect(() => {
     if (!toastMessage) {
@@ -1858,9 +2201,11 @@ function App() {
             {activeContent === 'github' ? (
               <GithubRepositoryView
                 data={githubData}
+                emojiEnabled={githubRepositoryTypePreferences.emojiEnabled}
                 error={githubError}
                 history={githubStarHistory}
                 isLoading={isGithubLoading}
+                pendingRepositoryTypeIds={pendingGithubRepositoryTypeIds}
                 repositoryTypes={githubRepositoryTypes}
                 starredSort={uiSettings.githubStarredSort}
                 onAddRepositoryType={handleAddAndAssignGithubRepositoryType}
@@ -1868,7 +2213,10 @@ function App() {
                   void handleGithubRepositoryTypeAssignment(repository, typeKey, selected)
                 }}
                 onStarredSortChange={updateGithubStarredSort}
-                onRefresh={() => void loadGithubRepositoryData(githubSettings.token)}
+                onRefresh={() => {
+                  void loadGithubRepositoryData(githubSettings.token)
+                  void refreshGithubUserLists(githubSettings.token, true).catch(() => showToast('Github Lists 加载失败'))
+                }}
               />
             ) : (
               <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -2040,6 +2388,8 @@ function App() {
           dialog={workspaceDialog}
           githubSettings={githubSettings}
           githubRepositoryTypes={githubRepositoryTypes}
+          githubRepositoryTypeEmojiEnabled={githubRepositoryTypePreferences.emojiEnabled}
+          githubRepositoryTypeMigration={githubRepositoryTypeMigration}
           workspace={workspace}
           onAddBookmark={handleAddBookmark}
           onAddGroup={handleAddGroup}
@@ -2065,6 +2415,8 @@ function App() {
           onUpdateBookmark={handleUpdateBookmark}
           s3SyncSettings={s3SyncSettings}
           isS3Busy={s3Operation !== null}
+          isGithubRepositoryTypeMigrating={isGithubRepositoryTypeMigrating}
+          onMigrateGithubRepositoryTypes={handleMigrateGithubRepositoryTypes}
         />
       ) : null}
     </DndContext>
@@ -3019,7 +3371,9 @@ type ComposerProps = {
 type WorkspaceDialogModalProps = {
   activeSpace: Space
   dialog: WorkspaceDialog
-  githubRepositoryTypes: GithubRepositoryTypeState
+  githubRepositoryTypes: GithubUserListSnapshot
+  githubRepositoryTypeEmojiEnabled: boolean
+  githubRepositoryTypeMigration: GithubRepositoryTypeMigrationPreview | null
   githubSettings: GithubSettings
   workspace: WorkspaceState
   onAddBookmark: (groupId: string, draft: BookmarkDraft) => void
@@ -3049,6 +3403,8 @@ type WorkspaceDialogModalProps = {
   ) => void
   s3SyncSettings: S3SyncSettings
   isS3Busy: boolean
+  isGithubRepositoryTypeMigrating: boolean
+  onMigrateGithubRepositoryTypes: () => Promise<void>
 }
 
 function DeleteConfirmation({
@@ -3086,10 +3442,91 @@ function DeleteConfirmation({
   )
 }
 
+function GithubRepositoryTypeMigrationPanel({
+  isMigrating,
+  migration,
+  onCancel,
+  onMigrate,
+}: {
+  isMigrating: boolean
+  migration: GithubRepositoryTypeMigrationPreview
+  onCancel: () => void
+  onMigrate: () => Promise<void>
+}) {
+  const [acceptSkippedRepositories, setAcceptSkippedRepositories] = useState(false)
+  const hasConflicts = migration.conflicts.length > 0
+  const requiresSkippedConfirmation = migration.skippedRepositoryCount > 0
+  const canMigrate = !hasConflicts && (!requiresSkippedConfirmation || acceptSkippedRepositories)
+
+  return (
+    <div className="text-[13px] font-medium">
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-md bg-[var(--panel)] px-2.5 py-2 text-center">
+          <div className="text-[15px] text-[var(--text-strong)]">{migration.createCount}</div>
+          <div className="mt-0.5 text-[11px] text-[var(--muted)]">新建 List</div>
+        </div>
+        <div className="rounded-md bg-[var(--panel)] px-2.5 py-2 text-center">
+          <div className="text-[15px] text-[var(--text-strong)]">{migration.reuseCount}</div>
+          <div className="mt-0.5 text-[11px] text-[var(--muted)]">复用 List</div>
+        </div>
+        <div className="rounded-md bg-[var(--panel)] px-2.5 py-2 text-center">
+          <div className="text-[15px] text-[var(--text-strong)]">{migration.assignmentCount}</div>
+          <div className="mt-0.5 text-[11px] text-[var(--muted)]">仓库关联</div>
+        </div>
+      </div>
+
+      <p className="mt-3 text-[12px] leading-5 text-[var(--muted)]">
+        类型将优先创建为私有 Github List；Github 不支持时会自动创建为公开 List。
+      </p>
+
+      {hasConflicts ? (
+        <div role="alert" className="mt-2 rounded-md bg-red-50 px-2.5 py-2 text-[12px] leading-5 text-red-700">
+          Github 中存在多个同名 List：{migration.conflicts.join('、')}。请先在 Github 处理重名后刷新。
+        </div>
+      ) : null}
+
+      {requiresSkippedConfirmation ? (
+        <label className="mt-2 flex cursor-pointer items-start gap-2 rounded-md bg-amber-50 px-2.5 py-2 text-[12px] leading-5 text-amber-900">
+          <input
+            type="checkbox"
+            checked={acceptSkippedRepositories}
+            onChange={(event) => setAcceptSkippedRepositories(event.currentTarget.checked)}
+            className="mt-1"
+          />
+          <span>
+            {migration.skippedRepositoryCount} 个未关注或其他账号仓库无法迁移；我确认丢弃这些旧关联。
+          </span>
+        </label>
+      ) : null}
+
+      <div className="mt-3 flex items-center justify-end gap-1.5">
+        <button
+          type="button"
+          disabled={isMigrating}
+          onClick={onCancel}
+          className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-colors hover:bg-[var(--panel)] disabled:opacity-55"
+        >
+          稍后
+        </button>
+        <button
+          type="button"
+          disabled={!canMigrate || isMigrating}
+          onClick={() => void onMigrate()}
+          className="inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] text-white transition-[filter,opacity] enabled:hover:brightness-[1.03] disabled:cursor-not-allowed disabled:opacity-55"
+        >
+          {isMigrating ? '迁移中' : '迁移到 Github'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function WorkspaceDialogModal({
   activeSpace,
   dialog,
   githubRepositoryTypes,
+  githubRepositoryTypeEmojiEnabled,
+  githubRepositoryTypeMigration,
   githubSettings,
   workspace,
   onAddBookmark,
@@ -3112,13 +3549,15 @@ function WorkspaceDialogModal({
   onUpdateBookmark,
   s3SyncSettings,
   isS3Busy,
+  isGithubRepositoryTypeMigrating,
+  onMigrateGithubRepositoryTypes,
 }: WorkspaceDialogModalProps) {
   const renameSpace = dialog.type === 'rename-space' ? findSpace(workspace, dialog.spaceId) : null
   const deleteSpace = dialog.type === 'delete-space' ? findSpace(workspace, dialog.spaceId) : null
   const deleteGroup = dialog.type === 'delete-group' ? findGroup(activeSpace, dialog.groupId) : null
   const deleteBookmark = dialog.type === 'delete-bookmark' ? findBookmark(activeSpace, dialog.groupId, dialog.bookmarkId) : null
   const deleteGithubRepositoryType = dialog.type === 'delete-github-repository-type'
-    ? githubRepositoryTypes.types[dialog.typeKey]
+    ? githubRepositoryTypes.lists[dialog.typeKey]
     : null
   const editBookmark = dialog.type === 'edit-bookmark' ? findBookmark(activeSpace, dialog.groupId, dialog.bookmarkId) : null
   const bookmarkGroup = dialog.type === 'create-bookmark' ? findGroup(activeSpace, dialog.groupId) : null
@@ -3146,6 +3585,7 @@ function WorkspaceDialogModal({
     title = 'Github 配置'
     body = (
       <GithubSettingsPanel
+        emojiEnabled={githubRepositoryTypeEmojiEnabled}
         repositoryTypes={githubRepositoryTypes}
         settings={githubSettings}
         onAddRepositoryType={onAddGithubRepositoryType}
@@ -3158,7 +3598,19 @@ function WorkspaceDialogModal({
     )
   }
 
-  if (dialog.type === 'delete-github-repository-type' && deleteGithubRepositoryType && !deleteGithubRepositoryType.deleted) {
+  if (dialog.type === 'migrate-github-repository-types' && githubRepositoryTypeMigration) {
+    title = '迁移仓库类型'
+    body = (
+      <GithubRepositoryTypeMigrationPanel
+        isMigrating={isGithubRepositoryTypeMigrating}
+        migration={githubRepositoryTypeMigration}
+        onCancel={onClose}
+        onMigrate={onMigrateGithubRepositoryTypes}
+      />
+    )
+  }
+
+  if (dialog.type === 'delete-github-repository-type' && deleteGithubRepositoryType) {
     const assignmentCount = countGithubRepositoryTypeAssignments(
       githubRepositoryTypes,
       dialog.typeKey,
@@ -3168,8 +3620,8 @@ function WorkspaceDialogModal({
       <DeleteConfirmation
         message={`确定删除「${deleteGithubRepositoryType.name}」吗？`}
         description={assignmentCount > 0
-          ? `这个类型已关联 ${assignmentCount} 个仓库，删除后会同时取消这些关联。`
-          : '删除后无法恢复。'}
+          ? `这个 Github List 已关联 ${assignmentCount} 个仓库，删除后会同时取消这些关联。`
+          : '将删除 Github 云端 List，删除后无法恢复。'}
         onCancel={onClose}
         onDelete={() => {
           void onDeleteGithubRepositoryType(dialog.typeKey)
@@ -4236,6 +4688,58 @@ function findBookmark(space: Space, groupId: string, bookmarkId: string) {
 
 function toDragTransform(transform: { x: number; y: number; scaleX: number; scaleY: number }) {
   return `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scaleX}, ${transform.scaleY})`
+}
+
+function buildGithubRepositoryTypeMigrationPreview(
+  legacyState: GithubRepositoryTypeState,
+  snapshot: GithubUserListSnapshot,
+  data: GithubRepositoryData,
+  login: string,
+): GithubRepositoryTypeMigrationPreview {
+  const existingListsByName = new Map<string, string[]>()
+  Object.values(snapshot.lists).forEach((list) => {
+    const key = normalizeGithubUserListName(list.name)
+    existingListsByName.set(key, [...(existingListsByName.get(key) ?? []), list.id])
+  })
+  const legacyTypes = getLegacyGithubRepositoryTypes(legacyState)
+  const conflicts = legacyTypes
+    .filter((type) => (existingListsByName.get(type.key)?.length ?? 0) > 1)
+    .map((type) => type.name)
+  const createCount = legacyTypes.filter((type) => !existingListsByName.has(type.key)).length
+  const reuseCount = legacyTypes.length - createCount - conflicts.length
+  const starredIds = new Set(data.starred.map((repository) => repository.id))
+  const account = legacyState.accounts[login]
+  let assignmentCount = 0
+  let skippedRepositoryCount = 0
+  Object.entries(account?.repositories ?? {}).forEach(([repositoryId, repository]) => {
+    const activeAssignments = repository.assignments.filter((typeKey) => (
+      legacyState.types[typeKey] && !legacyState.types[typeKey].deleted
+    ))
+    if (activeAssignments.length === 0) {
+      return
+    }
+    if (starredIds.has(repositoryId)) {
+      assignmentCount += activeAssignments.length
+    } else {
+      skippedRepositoryCount += 1
+    }
+  })
+  Object.entries(legacyState.accounts).forEach(([accountLogin, otherAccount]) => {
+    if (accountLogin === login) {
+      return
+    }
+    skippedRepositoryCount += Object.values(otherAccount.repositories)
+      .filter((repository) => repository.assignments.length > 0).length
+  })
+
+  return {
+    legacyState,
+    createCount,
+    reuseCount,
+    assignmentCount,
+    skippedRepositoryCount,
+    conflicts,
+  }
 }
 
 export default App

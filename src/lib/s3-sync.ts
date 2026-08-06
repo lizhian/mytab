@@ -6,7 +6,6 @@ import {
   type GithubStarHistory,
 } from './github-star-history.ts'
 import {
-  mergeGithubRepositoryTypeStates,
   parseGithubRepositoryTypeState,
   type GithubRepositoryTypeState,
 } from './github-repository-types.ts'
@@ -199,43 +198,24 @@ export async function syncGithubStarHistory(
   throw new Error('Star 趋势数据同步冲突，请稍后重试')
 }
 
-export async function syncGithubRepositoryTypes(
+export async function fetchLegacyGithubRepositoryTypes(
   config: S3SyncConfig,
-  localState: GithubRepositoryTypeState,
-) {
+): Promise<GithubRepositoryTypeState | null> {
   assertCompleteS3Config(config)
-  let candidate = localState
+  return (await fetchRemoteGithubRepositoryTypes(config))?.state ?? null
+}
 
-  for (let attempt = 0; attempt < STAR_HISTORY_SYNC_MAX_ATTEMPTS; attempt += 1) {
-    const remote = await fetchRemoteGithubRepositoryTypes(config)
-    const merged = remote
-      ? mergeGithubRepositoryTypeStates(remote.state, candidate)
-      : candidate
-
-    if (remote && !remote.needsMigration && JSON.stringify(remote.state) === JSON.stringify(merged)) {
-      return merged
-    }
-
-    const response = await signedFetch(
-      config,
-      'PUT',
-      buildObjectKey(config.prefix, GITHUB_REPOSITORY_TYPES_OBJECT_KEY),
-      `${JSON.stringify(merged, null, 2)}\n`,
-      'application/json',
-      undefined,
-      remote ? { 'if-match': remote.etag } : { 'if-none-match': '*' },
-    )
-
-    if (response.status === 412) {
-      candidate = merged
-      continue
-    }
-
-    await assertOk(response, '写入仓库类型数据失败')
-    return merged
+export async function deleteLegacyGithubRepositoryTypes(config: S3SyncConfig) {
+  assertCompleteS3Config(config)
+  const response = await signedFetch(
+    config,
+    'DELETE',
+    buildObjectKey(config.prefix, GITHUB_REPOSITORY_TYPES_OBJECT_KEY),
+  )
+  if (response.status === 404) {
+    return
   }
-
-  throw new Error('仓库类型数据同步冲突，请稍后重试')
+  await assertOk(response, '删除旧仓库类型数据失败')
 }
 
 export function isCompleteS3Config(config: S3SyncConfig) {
@@ -363,19 +343,12 @@ async function fetchRemoteGithubRepositoryTypes(config: S3SyncConfig) {
   }
 
   await assertOk(response, '读取仓库类型数据失败')
-  const etag = response.headers.get('etag')
-  if (!etag) {
-    throw new Error('读取仓库类型数据失败：S3 未返回 ETag')
-  }
-
   const input = await response.json().catch(() => {
     throw new Error('远端仓库类型数据格式无效')
   })
 
   return {
-    etag,
     state: parseGithubRepositoryTypeState(input),
-    needsMigration: isRecord(input) && input.schemaVersion !== 2,
   }
 }
 

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  addGithubRepositoryType,
-  emptyGithubRepositoryTypeState,
-  getActiveGithubRepositoryTypes,
-} from '../src/lib/github-repository-types.ts'
-import { syncGithubRepositoryTypes, type S3SyncConfig } from '../src/lib/s3-sync.ts'
+  deleteLegacyGithubRepositoryTypes,
+  fetchLegacyGithubRepositoryTypes,
+  type S3SyncConfig,
+} from '../src/lib/s3-sync.ts'
 
 const config: S3SyncConfig = {
   endpoint: 'http://127.0.0.1:9000',
@@ -16,101 +15,49 @@ const config: S3SyncConfig = {
   secretAccessKey: 'test-secret-key',
 }
 
-test('S3 repository type sync retries an ETag conflict and merges remote types', async () => {
-  const local = addGithubRepositoryType(emptyGithubRepositoryTypeState(), 'Local', new Date('2026-08-05T01:00:00Z'))
-  const remote = addGithubRepositoryType(emptyGithubRepositoryTypeState(), 'Remote', new Date('2026-08-05T02:00:00Z'))
-  const calls: Array<{ url: string; method: string; headers: Headers }> = []
-  const responses = [
-    new Response(null, { status: 404 }),
-    new Response(null, { status: 412 }),
-    new Response(JSON.stringify(remote), { status: 200, headers: { etag: '"remote-etag"' } }),
-    new Response(null, { status: 200 }),
-  ]
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async (input, init) => {
-    calls.push({ url: String(input), method: init?.method ?? 'GET', headers: new Headers(init?.headers) })
-    const response = responses.shift()
-    assert.ok(response)
-    return response
-  }
+const legacyState = {
+  schemaVersion: 2,
+  updatedAt: '2026-08-05T03:00:00.000Z',
+  emojiEnabled: { value: false, updatedAt: '2026-08-05T01:00:00.000Z' },
+  types: {
+    react: {
+      name: 'React',
+      createdAt: '2026-08-05T01:00:00.000Z',
+      updatedAt: '2026-08-05T01:00:00.000Z',
+      deleted: false,
+    },
+  },
+  accounts: {},
+}
 
-  try {
-    const merged = await syncGithubRepositoryTypes(config, local)
-    assert.deepEqual(getActiveGithubRepositoryTypes(merged).map((type) => type.name), ['Local', 'Remote'])
-    assert.equal(calls.length, 4)
-    assert.match(calls[0].url, /sync\/github-repository-types\.json$/)
-    assert.equal(calls[1].headers.get('if-none-match'), '*')
-    assert.equal(calls[3].headers.get('if-match'), '"remote-etag"')
-  } finally {
-    globalThis.fetch = originalFetch
-  }
-})
-
-test('S3 repository type sync never overwrites malformed remote data', async () => {
-  const local = addGithubRepositoryType(emptyGithubRepositoryTypeState(), 'Local', new Date('2026-08-05T01:00:00Z'))
+test('legacy repository types are read without writing back to S3', async () => {
   const methods: string[] = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (_input, init) => {
     methods.push(init?.method ?? 'GET')
-    return new Response('{invalid json', { status: 200, headers: { etag: '"remote-etag"' } })
+    return Response.json(legacyState)
   }
 
   try {
-    await assert.rejects(syncGithubRepositoryTypes(config, local), /远端仓库类型数据格式无效/)
+    const state = await fetchLegacyGithubRepositoryTypes(config)
+    assert.equal(state?.types.react.name, 'React')
     assert.deepEqual(methods, ['GET'])
   } finally {
     globalThis.fetch = originalFetch
   }
 })
 
-test('S3 repository type sync rewrites legacy assignments in compact form', async () => {
-  const legacy = {
-    schemaVersion: 1,
-    updatedAt: '2026-08-05T03:00:00.000Z',
-    emojiEnabled: { value: false, updatedAt: '2026-08-05T01:00:00.000Z' },
-    types: {
-      react: {
-        name: 'React',
-        createdAt: '2026-08-05T01:00:00.000Z',
-        updatedAt: '2026-08-05T01:00:00.000Z',
-        deleted: false,
-      },
-    },
-    accounts: {
-      viewer: {
-        repositories: {
-          repo: {
-            nameWithOwner: 'owner/repo',
-            updatedAt: '2026-08-05T02:00:00.000Z',
-            assignments: {
-              react: { selected: true, updatedAt: '2026-08-05T03:00:00.000Z' },
-            },
-          },
-        },
-      },
-    },
-  }
-  const requests: RequestInit[] = []
-  const responses = [
-    new Response(JSON.stringify(legacy), { status: 200, headers: { etag: '"legacy-etag"' } }),
-    new Response(null, { status: 200 }),
-  ]
+test('legacy repository type cleanup deletes the independent S3 object and accepts 404', async () => {
+  const methods: string[] = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (_input, init) => {
-    requests.push(init ?? {})
-    const response = responses.shift()
-    assert.ok(response)
-    return response
+    methods.push(init?.method ?? 'GET')
+    return new Response(null, { status: 404 })
   }
 
   try {
-    const synced = await syncGithubRepositoryTypes(config, emptyGithubRepositoryTypeState())
-    assert.equal(requests[1]?.method, 'PUT')
-    assert.equal(new Headers(requests[1]?.headers).get('if-match'), '"legacy-etag"')
-    const uploaded = JSON.parse(String(requests[1]?.body))
-    assert.equal(uploaded.schemaVersion, 2)
-    assert.deepEqual(uploaded.accounts.viewer.repositories.repo.assignments, ['react'])
-    assert.deepEqual(synced.accounts.viewer.repositories.repo.assignments, ['react'])
+    await deleteLegacyGithubRepositoryTypes(config)
+    assert.deepEqual(methods, ['DELETE'])
   } finally {
     globalThis.fetch = originalFetch
   }
