@@ -45,6 +45,7 @@ import {
   RefreshCw,
   RotateCcw,
   SaveAll,
+  Server,
   Settings,
   Smile,
   Sparkles,
@@ -55,6 +56,7 @@ import {
 } from 'lucide-react'
 import { createContext, forwardRef, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { GithubRepositoryView, GithubSettingsPanel } from './GithubView'
+import { GitlabProjectView, GitlabSettingsPanel } from './GitlabView'
 import { SwitchIndicator } from './SwitchIndicator'
 import {
   clearGithubSettings,
@@ -108,6 +110,22 @@ import {
   type GithubRepositoryTypePreferences,
   type GithubUserListSnapshot,
 } from './lib/github-user-lists'
+import {
+  clearGitlabProjectCache,
+  fetchGitlabProjects,
+  gitlabConfigNamesMatch,
+  loadGitlabConfigs,
+  loadGitlabProjectCaches,
+  normalizeGitlabBaseUrl,
+  normalizeGitlabConfigName,
+  requestGitlabHostPermission,
+  saveGitlabConfigs,
+  saveGitlabProjectCache,
+  validateGitlabToken,
+  type GitlabConfig,
+  type GitlabConfigDraft,
+  type GitlabProjectData,
+} from './lib/gitlab'
 import {
   getOpenTabs,
   organizeOpenTabsByDomain,
@@ -209,6 +227,7 @@ type WorkspaceDialog =
   | { type: 'delete-group'; groupId: string }
   | { type: 's3-sync' }
   | { type: 'github-settings' }
+  | { type: 'gitlab-settings' }
   | { type: 'migrate-github-repository-types' }
 
 type GithubRepositoryTypeMigrationPreview = {
@@ -305,6 +324,10 @@ function App() {
   const [isGithubRepositoryTypeMigrating, setIsGithubRepositoryTypeMigrating] = useState(false)
   const [githubError, setGithubError] = useState<string | null>(null)
   const [isGithubLoading, setIsGithubLoading] = useState(false)
+  const [gitlabConfigs, setGitlabConfigs] = useState<GitlabConfig[]>([])
+  const [gitlabDataByConfigId, setGitlabDataByConfigId] = useState<Record<string, GitlabProjectData>>({})
+  const [gitlabErrorsByConfigId, setGitlabErrorsByConfigId] = useState<Record<string, string>>({})
+  const [loadingGitlabConfigIds, setLoadingGitlabConfigIds] = useState<Set<string>>(() => new Set())
   const [uiSettings, setUiSettings] = useState<UiSettings>(defaultUiSettings)
   const [s3Operation, setS3Operation] = useState<'backup' | 'pull' | 'push' | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
@@ -324,6 +347,10 @@ function App() {
   const githubRepositoryTypeMigrationPreparedRef = useRef('')
   const githubRepositoryTypeCleanupAttemptedRef = useRef(false)
   const githubRepositoryTypeMigrationCompleteRef = useRef(false)
+  const gitlabConfigsRef = useRef<GitlabConfig[]>([])
+  const gitlabRefreshStartedRef = useRef(new Set<string>())
+  const gitlabRefreshPromisesRef = useRef(new Map<string, Promise<void>>())
+  const gitlabRequestVersionsRef = useRef(new Map<string, number>())
   const backupFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const sensors = useSensors(
@@ -359,6 +386,173 @@ function App() {
       }
 
       const nextSettings = { ...current, activeContent }
+      void saveUiSettings(nextSettings).catch(() => showToast('默认空间保存失败'))
+      return nextSettings
+    })
+  }, [showToast])
+
+  const selectGitlabConfig = useCallback((configId: string) => {
+    setUiSettings((current) => {
+      const nextSettings = {
+        ...current,
+        activeContent: 'gitlab' as const,
+        activeGitlabConfigId: configId,
+      }
+      void saveUiSettings(nextSettings).catch(() => showToast('GitLab 实例保存失败'))
+      return nextSettings
+    })
+  }, [showToast])
+
+  const loadGitlabProjectData = useCallback((config: GitlabConfig) => {
+    const pending = gitlabRefreshPromisesRef.current.get(config.id)
+    if (pending) {
+      return pending
+    }
+
+    const requestVersion = (gitlabRequestVersionsRef.current.get(config.id) ?? 0) + 1
+    gitlabRequestVersionsRef.current.set(config.id, requestVersion)
+
+    gitlabRefreshStartedRef.current.add(config.id)
+    setLoadingGitlabConfigIds((current) => new Set(current).add(config.id))
+    setGitlabErrorsByConfigId((current) => {
+      const next = { ...current }
+      delete next[config.id]
+      return next
+    })
+
+    const promise = (async () => {
+      try {
+        const data = await fetchGitlabProjects(config)
+        const currentConfig = gitlabConfigsRef.current.find((candidate) => candidate.id === config.id)
+        if (
+          gitlabRequestVersionsRef.current.get(config.id) !== requestVersion
+          || !currentConfig
+          || currentConfig.baseUrl !== config.baseUrl
+          || currentConfig.token !== config.token
+        ) {
+          return
+        }
+        setGitlabDataByConfigId((current) => ({ ...current, [config.id]: data }))
+        void saveGitlabProjectCache(data).catch(() => undefined)
+      } catch (error) {
+        const currentConfig = gitlabConfigsRef.current.find((candidate) => candidate.id === config.id)
+        if (
+          gitlabRequestVersionsRef.current.get(config.id) === requestVersion
+          && currentConfig?.baseUrl === config.baseUrl
+          && currentConfig.token === config.token
+        ) {
+          setGitlabErrorsByConfigId((current) => ({
+            ...current,
+            [config.id]: error instanceof Error ? error.message : 'GitLab 项目加载失败',
+          }))
+        }
+      } finally {
+        if (gitlabRequestVersionsRef.current.get(config.id) === requestVersion) {
+          setLoadingGitlabConfigIds((current) => {
+            const next = new Set(current)
+            next.delete(config.id)
+            return next
+          })
+        }
+      }
+    })().finally(() => {
+      if (gitlabRefreshPromisesRef.current.get(config.id) === promise) {
+        gitlabRefreshPromisesRef.current.delete(config.id)
+      }
+    })
+    gitlabRefreshPromisesRef.current.set(config.id, promise)
+    return promise
+  }, [])
+
+  const handleSaveGitlabConfig = useCallback(async (draft: GitlabConfigDraft) => {
+    const name = normalizeGitlabConfigName(draft.name)
+    if (!name) {
+      throw new Error('请输入配置名称')
+    }
+    if (gitlabConfigsRef.current.some((config) => (
+      config.id !== draft.id && gitlabConfigNamesMatch(config.name, name)
+    ))) {
+      throw new Error('GitLab 配置名称已存在')
+    }
+
+    const existing = draft.id
+      ? gitlabConfigsRef.current.find((config) => config.id === draft.id)
+      : undefined
+    if (draft.id && !existing) {
+      throw new Error('GitLab 配置不存在')
+    }
+    const baseUrl = normalizeGitlabBaseUrl(draft.baseUrl)
+    const token = draft.token.trim() || existing?.token || ''
+    if (!token) {
+      throw new Error('请输入 Personal access token')
+    }
+
+    const granted = await requestGitlabHostPermission(baseUrl)
+    if (!granted) {
+      throw new Error('未授予 GitLab API 访问权限')
+    }
+    await validateGitlabToken(baseUrl, token)
+
+    const config: GitlabConfig = {
+      id: existing?.id ?? crypto.randomUUID(),
+      name,
+      baseUrl,
+      token,
+    }
+    const nextConfigs = existing
+      ? gitlabConfigsRef.current.map((current) => current.id === config.id ? config : current)
+      : [...gitlabConfigsRef.current, config]
+    await saveGitlabConfigs(nextConfigs)
+
+    const connectionChanged = existing
+      && (existing.baseUrl !== config.baseUrl || existing.token !== config.token)
+    if (connectionChanged) {
+      await clearGitlabProjectCache(config.id)
+      gitlabRefreshStartedRef.current.delete(config.id)
+      gitlabRefreshPromisesRef.current.delete(config.id)
+      setGitlabDataByConfigId((current) => {
+        const next = { ...current }
+        delete next[config.id]
+        return next
+      })
+    }
+
+    gitlabConfigsRef.current = nextConfigs
+    setGitlabConfigs(nextConfigs)
+    selectGitlabConfig(config.id)
+    void loadGitlabProjectData(config)
+  }, [loadGitlabProjectData, selectGitlabConfig])
+
+  const handleDeleteGitlabConfig = useCallback(async (configId: string) => {
+    const nextConfigs = gitlabConfigsRef.current.filter((config) => config.id !== configId)
+    await Promise.all([saveGitlabConfigs(nextConfigs), clearGitlabProjectCache(configId)])
+    gitlabConfigsRef.current = nextConfigs
+    gitlabRefreshStartedRef.current.delete(configId)
+    gitlabRefreshPromisesRef.current.delete(configId)
+    gitlabRequestVersionsRef.current.set(
+      configId,
+      (gitlabRequestVersionsRef.current.get(configId) ?? 0) + 1,
+    )
+    setGitlabConfigs(nextConfigs)
+    setGitlabDataByConfigId((current) => {
+      const next = { ...current }
+      delete next[configId]
+      return next
+    })
+    setGitlabErrorsByConfigId((current) => {
+      const next = { ...current }
+      delete next[configId]
+      return next
+    })
+    setUiSettings((current) => {
+      if (current.activeGitlabConfigId !== configId) {
+        return current
+      }
+      const nextSettings = {
+        ...current,
+        activeContent: current.activeContent === 'gitlab' ? 'workspace' as const : current.activeContent,
+        activeGitlabConfigId: undefined,
+      }
       void saveUiSettings(nextSettings).catch(() => showToast('默认空间保存失败'))
       return nextSettings
     })
@@ -1030,7 +1224,7 @@ function App() {
 
     const bootstrap = async () => {
       try {
-        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypes, savedGithubRepositoryTypePreferences, legacyGithubRepositoryTypes, githubRepositoryTypeMigrationComplete] = await Promise.all([
+        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypes, savedGithubRepositoryTypePreferences, legacyGithubRepositoryTypes, githubRepositoryTypeMigrationComplete, savedGitlabConfigs, cachedGitlabData] = await Promise.all([
           loadState(),
           getOpenTabs(),
           loadS3SyncSettings(),
@@ -1042,6 +1236,8 @@ function App() {
           loadGithubRepositoryTypePreferences(),
           loadGithubRepositoryTypeState(),
           loadGithubUserListMigrationComplete(),
+          loadGitlabConfigs(),
+          loadGitlabProjectCaches(),
         ])
 
         if (!isMounted) {
@@ -1051,8 +1247,14 @@ function App() {
         setWorkspace(savedState)
         setBrowserTabs(liveTabs)
         setS3SyncSettings(savedS3SyncSettings)
-        const nextUiSettings = savedUiSettings.activeContent === 'github' && !savedGithubSettings.token
-          ? { ...savedUiSettings, activeContent: 'workspace' as const }
+        const hasSelectedGitlabConfig = savedGitlabConfigs.some(
+          (config) => config.id === savedUiSettings.activeGitlabConfigId,
+        )
+        const nextUiSettings = (
+          (savedUiSettings.activeContent === 'github' && !savedGithubSettings.token)
+          || (savedUiSettings.activeContent === 'gitlab' && !hasSelectedGitlabConfig)
+        )
+          ? { ...savedUiSettings, activeContent: 'workspace' as const, activeGitlabConfigId: undefined }
           : savedUiSettings
         setUiSettings(nextUiSettings)
         setGithubSettings(savedGithubSettings)
@@ -1067,6 +1269,13 @@ function App() {
         setGithubRepositoryTypePreferences(savedGithubRepositoryTypePreferences)
         legacyGithubRepositoryTypesRef.current = legacyGithubRepositoryTypes
         githubRepositoryTypeMigrationCompleteRef.current = githubRepositoryTypeMigrationComplete
+        gitlabConfigsRef.current = savedGitlabConfigs
+        setGitlabConfigs(savedGitlabConfigs)
+        setGitlabDataByConfigId(Object.fromEntries(
+          Object.entries(cachedGitlabData).filter(([configId]) => (
+            savedGitlabConfigs.some((config) => config.id === configId)
+          )),
+        ))
         if (
           savedGithubSettings.token
           && cachedGithubData
@@ -1107,6 +1316,17 @@ function App() {
     showToast,
     uiSettings.activeContent,
   ])
+
+  useEffect(() => {
+    if (!isReady || uiSettings.activeContent !== 'gitlab' || !uiSettings.activeGitlabConfigId) {
+      return
+    }
+    const config = gitlabConfigs.find((candidate) => candidate.id === uiSettings.activeGitlabConfigId)
+    if (!config || gitlabRefreshStartedRef.current.has(config.id)) {
+      return
+    }
+    void loadGitlabProjectData(config)
+  }, [gitlabConfigs, isReady, loadGitlabProjectData, uiSettings.activeContent, uiSettings.activeGitlabConfigId])
 
   useEffect(() => {
     if (!workspace || !hasLoadedRef.current) {
@@ -1309,6 +1529,11 @@ function App() {
       null
     )
   }, [workspace])
+
+  const activeGitlabConfig = useMemo(
+    () => gitlabConfigs.find((config) => config.id === uiSettings.activeGitlabConfigId) ?? null,
+    [gitlabConfigs, uiSettings.activeGitlabConfigId],
+  )
 
   const filteredGroups = useMemo(() => {
     if (!activeSpace) {
@@ -2119,6 +2344,7 @@ function App() {
                   onFrequentSortChange={updateFrequentSort}
                   onImport={() => backupFileInputRef.current?.click()}
                   onOpenGithubSettings={() => setWorkspaceDialog({ type: 'github-settings' })}
+                  onOpenGitlabSettings={() => setWorkspaceDialog({ type: 'gitlab-settings' })}
                   onOpenS3Sync={() => setWorkspaceDialog({ type: 's3-sync' })}
                   onPullRemoteFromS3={() => void pullRemoteFromS3()}
                   onPushLocalToS3={() => void pushLocalToS3()}
@@ -2175,22 +2401,50 @@ function App() {
                     />
                   ))}
                 </SortableContext>
-                {githubSettings.token ? (
+                {githubSettings.token || gitlabConfigs.length > 0 ? (
                   <div className="mt-2 border-t border-black/6 pt-2">
-                    <button
-                      type="button"
-                      aria-current={activeContent === 'github' ? 'page' : undefined}
-                      onClick={handleSelectGithub}
-                      className={clsx(
-                        'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
-                        activeContent === 'github'
-                          ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
-                          : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
-                      )}
-                    >
-                      <GitBranch className="size-3.5 shrink-0" />
-                      <span className="truncate">Github</span>
-                    </button>
+                    {githubSettings.token ? (
+                      <button
+                        type="button"
+                        aria-current={activeContent === 'github' ? 'page' : undefined}
+                        onClick={handleSelectGithub}
+                        className={clsx(
+                          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                          activeContent === 'github'
+                            ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
+                            : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
+                        )}
+                      >
+                        <GitBranch className="size-3.5 shrink-0" />
+                        <span className="truncate">Github</span>
+                      </button>
+                    ) : null}
+                    {gitlabConfigs.map((config) => {
+                      const isActive = activeContent === 'gitlab' && activeGitlabConfig?.id === config.id
+                      return (
+                        <button
+                          key={config.id}
+                          type="button"
+                          aria-current={isActive ? 'page' : undefined}
+                          title={config.name}
+                          onClick={() => {
+                            selectGitlabConfig(config.id)
+                            if (!gitlabRefreshStartedRef.current.has(config.id)) {
+                              void loadGitlabProjectData(config)
+                            }
+                          }}
+                          className={clsx(
+                            'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                            isActive
+                              ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
+                              : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
+                          )}
+                        >
+                          <Server className="size-3.5 shrink-0" />
+                          <span className="truncate">{config.name}</span>
+                        </button>
+                      )
+                    })}
                   </div>
                 ) : null}
               </div>
@@ -2217,6 +2471,15 @@ function App() {
                   void loadGithubRepositoryData(githubSettings.token)
                   void refreshGithubUserLists(githubSettings.token, true).catch(() => showToast('Github Lists 加载失败'))
                 }}
+              />
+            ) : activeContent === 'gitlab' && activeGitlabConfig ? (
+              <GitlabProjectView
+                key={activeGitlabConfig.id}
+                config={activeGitlabConfig}
+                data={gitlabDataByConfigId[activeGitlabConfig.id] ?? null}
+                error={gitlabErrorsByConfigId[activeGitlabConfig.id] ?? null}
+                isLoading={loadingGitlabConfigIds.has(activeGitlabConfig.id)}
+                onRefresh={() => void loadGitlabProjectData(activeGitlabConfig)}
               />
             ) : (
               <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -2390,6 +2653,7 @@ function App() {
           githubRepositoryTypes={githubRepositoryTypes}
           githubRepositoryTypeEmojiEnabled={githubRepositoryTypePreferences.emojiEnabled}
           githubRepositoryTypeMigration={githubRepositoryTypeMigration}
+          gitlabConfigs={gitlabConfigs}
           workspace={workspace}
           onAddBookmark={handleAddBookmark}
           onAddGroup={handleAddGroup}
@@ -2403,6 +2667,7 @@ function App() {
           onDeleteGroup={handleDeleteGroup}
           onDeleteSpace={handleDeleteSpace}
           onRemoveGithubSettings={handleRemoveGithubSettings}
+          onDeleteGitlabConfig={handleDeleteGitlabConfig}
           onAddGithubRepositoryType={handleAddGithubRepositoryType}
           onDeleteGithubRepositoryType={handleDeleteGithubRepositoryType}
           onRequestDeleteGithubRepositoryType={(typeKey) =>
@@ -2410,6 +2675,7 @@ function App() {
           onGithubRepositoryTypeEmojiChange={handleGithubRepositoryTypeEmojiChange}
           onResetBookmarkClickStats={resetBookmarkClickStats}
           onSaveGithubSettings={handleSaveGithubSettings}
+          onSaveGitlabConfig={handleSaveGitlabConfig}
           onSaveS3SyncSettings={handleSaveS3SyncSettings}
           onRenameSpace={handleRenameSpace}
           onUpdateBookmark={handleUpdateBookmark}
@@ -2596,6 +2862,7 @@ function WorkspaceSettingsMenu({
   onFrequentSortChange,
   onImport,
   onOpenGithubSettings,
+  onOpenGitlabSettings,
   onOpenS3Sync,
   onPullRemoteFromS3,
   onPushLocalToS3,
@@ -2611,6 +2878,7 @@ function WorkspaceSettingsMenu({
   onFrequentSortChange: (enabled: boolean) => void
   onImport: () => void
   onOpenGithubSettings: () => void
+  onOpenGitlabSettings: () => void
   onOpenS3Sync: () => void
   onPullRemoteFromS3: () => void
   onPushLocalToS3: () => void
@@ -2736,6 +3004,14 @@ function WorkspaceSettingsMenu({
             onClick={() => {
               setMenuPosition(null)
               onOpenGithubSettings()
+            }}
+          />
+          <MenuAction
+            icon={<Server className="size-3.5" />}
+            label="GitLab配置"
+            onClick={() => {
+              setMenuPosition(null)
+              onOpenGitlabSettings()
             }}
           />
           <MenuAction
@@ -3375,6 +3651,7 @@ type WorkspaceDialogModalProps = {
   githubRepositoryTypeEmojiEnabled: boolean
   githubRepositoryTypeMigration: GithubRepositoryTypeMigrationPreview | null
   githubSettings: GithubSettings
+  gitlabConfigs: GitlabConfig[]
   workspace: WorkspaceState
   onAddBookmark: (groupId: string, draft: BookmarkDraft) => void
   onAddGroup: (name: string) => void
@@ -3386,11 +3663,13 @@ type WorkspaceDialogModalProps = {
   onDeleteGroup: (groupId: string) => void
   onDeleteSpace: (spaceId: string) => void
   onDeleteGithubRepositoryType: (typeKey: string) => Promise<void>
+  onDeleteGitlabConfig: (configId: string) => Promise<void>
   onRequestDeleteGithubRepositoryType: (typeKey: string) => void
   onGithubRepositoryTypeEmojiChange: (enabled: boolean) => Promise<void>
   onRemoveGithubSettings: () => Promise<void>
   onResetBookmarkClickStats: (bookmarkId: string) => void
   onSaveGithubSettings: (token: string) => Promise<void>
+  onSaveGitlabConfig: (draft: GitlabConfigDraft) => Promise<void>
   onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
   onRenameSpace: (spaceId: string, name: string) => void
   onUpdateBookmark: (
@@ -3528,6 +3807,7 @@ function WorkspaceDialogModal({
   githubRepositoryTypeEmojiEnabled,
   githubRepositoryTypeMigration,
   githubSettings,
+  gitlabConfigs,
   workspace,
   onAddBookmark,
   onAddGroup,
@@ -3539,11 +3819,13 @@ function WorkspaceDialogModal({
   onDeleteGroup,
   onDeleteSpace,
   onDeleteGithubRepositoryType,
+  onDeleteGitlabConfig,
   onRequestDeleteGithubRepositoryType,
   onGithubRepositoryTypeEmojiChange,
   onRemoveGithubSettings,
   onResetBookmarkClickStats,
   onSaveGithubSettings,
+  onSaveGitlabConfig,
   onSaveS3SyncSettings,
   onRenameSpace,
   onUpdateBookmark,
@@ -3594,6 +3876,18 @@ function WorkspaceDialogModal({
         onEmojiEnabledChange={onGithubRepositoryTypeEmojiChange}
         onRemove={onRemoveGithubSettings}
         onSave={onSaveGithubSettings}
+      />
+    )
+  }
+
+  if (dialog.type === 'gitlab-settings') {
+    title = 'GitLab 配置'
+    body = (
+      <GitlabSettingsPanel
+        configs={gitlabConfigs}
+        onCancel={onClose}
+        onDelete={onDeleteGitlabConfig}
+        onSave={onSaveGitlabConfig}
       />
     )
   }
