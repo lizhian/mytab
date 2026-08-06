@@ -16,6 +16,7 @@ import {
 } from '../src/lib/github-repository-types.ts'
 import {
   FALLBACK_EMOJIS,
+  GROUP_TONES,
   fallbackEmojiForKey,
   repositoryTypeToneForKey,
   visualToneForKey,
@@ -31,10 +32,14 @@ test('type names are normalized, case-insensitively unique, and use stable visua
   assert.equal(normalizeGithubRepositoryTypeName('ＲＥＡＣＴ'), 'react')
   assert.equal(getActiveGithubRepositoryTypes(state)[0]?.name, 'React')
   assert.throws(() => addGithubRepositoryType(state, 'react', at(2)), /仓库类型已存在/)
+  assert.equal(GROUP_TONES.length, 11)
   assert.deepEqual(visualToneForKey('react'), visualToneForKey('react'))
   assert.deepEqual(repositoryTypeToneForKey('react'), repositoryTypeToneForKey('react'))
-  assert.ok(Array.from({ length: 100 }, (_, index) => repositoryTypeToneForKey(`type-${index}`))
-    .every((tone) => tone.accent !== '#85847f'))
+  const repositoryTypeAccents = new Set(
+    Array.from({ length: 100 }, (_, index) => repositoryTypeToneForKey(`type-${index}`).accent),
+  )
+  assert.equal(repositoryTypeAccents.size, 10)
+  assert.equal(repositoryTypeAccents.has('#85847f'), false)
   assert.equal(fallbackEmojiForKey('react'), fallbackEmojiForKey('react'))
   assert.ok(FALLBACK_EMOJIS.includes(fallbackEmojiForKey('react')))
 

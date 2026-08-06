@@ -5,7 +5,7 @@ import {
   saveUiSettings,
 } from '../src/lib/persistence.ts'
 
-test('UI settings persist Github as the last active content and keep old settings compatible', async () => {
+test('UI settings persist the last active content and keep old settings compatible', async () => {
   const values = new Map<string, string>()
   const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
   Object.defineProperty(globalThis, 'window', {
@@ -36,6 +36,9 @@ test('UI settings persist Github as the last active content and keep old setting
     const savedSettings = await loadUiSettings()
     assert.equal(savedSettings.activeContent, 'github')
     assert.deepEqual(savedSettings.githubStarredSort, { field: 'trend', direction: 'asc' })
+
+    await saveUiSettings({ ...savedSettings, activeContent: 'settings' })
+    assert.equal((await loadUiSettings()).activeContent, 'settings')
   } finally {
     if (originalWindow) {
       Object.defineProperty(globalThis, 'window', originalWindow)

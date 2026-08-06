@@ -27,7 +27,6 @@ import {
   ArrowDownWideNarrow,
   ChevronDown,
   CircleAlert,
-  Cloud,
   CloudDownload,
   CloudUpload,
   Download,
@@ -207,8 +206,6 @@ type WorkspaceDialog =
   | { type: 'delete-github-repository-type'; typeKey: string }
   | { type: 'delete-space'; spaceId: string }
   | { type: 'delete-group'; groupId: string }
-  | { type: 's3-sync' }
-  | { type: 'github-settings' }
   | { type: 'migrate-github-repository-types' }
 
 type GithubRepositoryTypeMigrationPreview = {
@@ -507,10 +504,9 @@ function App() {
     setGithubSettings(nextSettings)
     setGithubData(null)
     setGithubError(null)
-    updateActiveContent('github')
     void loadGithubRepositoryData(nextSettings.token)
     void refreshGithubUserLists(nextSettings.token, true).catch(() => showToast('Github Lists 加载失败'))
-  }, [loadGithubRepositoryData, refreshGithubUserLists, showToast, updateActiveContent])
+  }, [loadGithubRepositoryData, refreshGithubUserLists, showToast])
 
   const handleRemoveGithubSettings = useCallback(async () => {
     await Promise.all([clearGithubSettings(), clearGithubRepositoryCache(), clearGithubUserListSnapshot()])
@@ -525,8 +521,7 @@ function App() {
     setGithubRepositoryTypes(githubRepositoryTypesRef.current)
     setGithubError(null)
     setIsGithubLoading(false)
-    updateActiveContent('workspace')
-  }, [updateActiveContent])
+  }, [])
 
   const handleSelectGithub = useCallback(() => {
     updateActiveContent('github')
@@ -573,7 +568,7 @@ function App() {
       await ensureFreshGithubUserLists()
       await deleteGithubUserList(githubSettings.token, typeKey)
       await persistGithubRepositoryTypes(removeGithubUserListFromSnapshot(githubRepositoryTypesRef.current, typeKey))
-      setWorkspaceDialog({ type: 'github-settings' })
+      setWorkspaceDialog(null)
     } catch (error) {
       showToast(error instanceof Error ? error.message : '仓库类型删除失败')
     }
@@ -2111,22 +2106,20 @@ function App() {
                 <PlainIconButton ariaLabel="新建空间" onClick={() => setWorkspaceDialog({ type: 'create-space' })}>
                   <Plus className="size-3.5" />
                 </PlainIconButton>
-                <WorkspaceSettingsMenu
-                  fallbackEmojiEnabled={uiSettings.fallbackEmoji}
-                  frequentSortEnabled={uiSettings.frequentSort}
-                  onExport={handleExportWorkspaceBackup}
-                  onFallbackEmojiChange={updateFallbackEmoji}
-                  onFrequentSortChange={updateFrequentSort}
-                  onImport={() => backupFileInputRef.current?.click()}
-                  onOpenGithubSettings={() => setWorkspaceDialog({ type: 'github-settings' })}
-                  onOpenS3Sync={() => setWorkspaceDialog({ type: 's3-sync' })}
-                  onPullRemoteFromS3={() => void pullRemoteFromS3()}
-                  onPushLocalToS3={() => void pushLocalToS3()}
-                  onRunS3Backup={() => void performS3Backup()}
-                  s3Operation={s3Operation}
-                  s3Status={describeS3SyncStatus(s3SyncSettings)}
-                  isS3Configured={isCompleteS3Config(s3SyncSettings.config)}
-                />
+                <button
+                  type="button"
+                  aria-label="设置"
+                  aria-current={activeContent === 'settings' ? 'page' : undefined}
+                  onClick={() => updateActiveContent('settings')}
+                  className={clsx(
+                    'inline-flex size-7 items-center justify-center rounded-md transition-[background-color,color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                    activeContent === 'settings'
+                      ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
+                      : 'text-[var(--muted)] [@media(hover:hover)]:hover:text-[var(--text-strong)]',
+                  )}
+                >
+                  <Settings className="size-3.5" />
+                </button>
               </div>
               <input
                 ref={backupFileInputRef}
@@ -2217,6 +2210,32 @@ function App() {
                   void loadGithubRepositoryData(githubSettings.token)
                   void refreshGithubUserLists(githubSettings.token, true).catch(() => showToast('Github Lists 加载失败'))
                 }}
+              />
+            ) : activeContent === 'settings' ? (
+              <SettingsView
+                fallbackEmojiEnabled={uiSettings.fallbackEmoji}
+                frequentSortEnabled={uiSettings.frequentSort}
+                githubRepositoryTypeEmojiEnabled={githubRepositoryTypePreferences.emojiEnabled}
+                githubRepositoryTypes={githubRepositoryTypes}
+                githubSettings={githubSettings}
+                isS3Busy={s3Operation !== null}
+                isS3Configured={isCompleteS3Config(s3SyncSettings.config)}
+                onAddGithubRepositoryType={handleAddGithubRepositoryType}
+                onDeleteGithubRepositoryType={(typeKey) =>
+                  setWorkspaceDialog({ type: 'delete-github-repository-type', typeKey })}
+                onExport={handleExportWorkspaceBackup}
+                onFallbackEmojiChange={updateFallbackEmoji}
+                onFrequentSortChange={updateFrequentSort}
+                onGithubRepositoryTypeEmojiChange={handleGithubRepositoryTypeEmojiChange}
+                onImport={() => backupFileInputRef.current?.click()}
+                onPullRemoteFromS3={() => void pullRemoteFromS3()}
+                onPushLocalToS3={() => void pushLocalToS3()}
+                onRemoveGithubSettings={handleRemoveGithubSettings}
+                onRunS3Backup={() => void performS3Backup()}
+                onSaveGithubSettings={handleSaveGithubSettings}
+                onSaveS3SyncSettings={handleSaveS3SyncSettings}
+                s3Operation={s3Operation}
+                s3SyncSettings={s3SyncSettings}
               />
             ) : (
               <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -2386,35 +2405,23 @@ function App() {
         <WorkspaceDialogModal
           activeSpace={activeSpace}
           dialog={workspaceDialog}
-          githubSettings={githubSettings}
           githubRepositoryTypes={githubRepositoryTypes}
-          githubRepositoryTypeEmojiEnabled={githubRepositoryTypePreferences.emojiEnabled}
           githubRepositoryTypeMigration={githubRepositoryTypeMigration}
           workspace={workspace}
           onAddBookmark={handleAddBookmark}
           onAddGroup={handleAddGroup}
           onAddSpace={handleAddSpace}
-          onClose={() => setWorkspaceDialog((current) =>
-            current?.type === 'delete-github-repository-type' ? { type: 'github-settings' } : null)}
+          onClose={() => setWorkspaceDialog(null)}
           onDeleteBookmark={handleRemoveBookmark}
           onRequestDeleteBookmark={(groupId, bookmarkId) =>
             setWorkspaceDialog({ type: 'delete-bookmark', groupId, bookmarkId })
           }
           onDeleteGroup={handleDeleteGroup}
           onDeleteSpace={handleDeleteSpace}
-          onRemoveGithubSettings={handleRemoveGithubSettings}
-          onAddGithubRepositoryType={handleAddGithubRepositoryType}
           onDeleteGithubRepositoryType={handleDeleteGithubRepositoryType}
-          onRequestDeleteGithubRepositoryType={(typeKey) =>
-            setWorkspaceDialog({ type: 'delete-github-repository-type', typeKey })}
-          onGithubRepositoryTypeEmojiChange={handleGithubRepositoryTypeEmojiChange}
           onResetBookmarkClickStats={resetBookmarkClickStats}
-          onSaveGithubSettings={handleSaveGithubSettings}
-          onSaveS3SyncSettings={handleSaveS3SyncSettings}
           onRenameSpace={handleRenameSpace}
           onUpdateBookmark={handleUpdateBookmark}
-          s3SyncSettings={s3SyncSettings}
-          isS3Busy={s3Operation !== null}
           isGithubRepositoryTypeMigrating={isGithubRepositoryTypeMigrating}
           onMigrateGithubRepositoryTypes={handleMigrateGithubRepositoryTypes}
         />
@@ -2587,198 +2594,216 @@ function MenuAction({
   )
 }
 
-function WorkspaceSettingsMenu({
+function SettingsView({
   fallbackEmojiEnabled,
   frequentSortEnabled,
+  githubRepositoryTypeEmojiEnabled,
+  githubRepositoryTypes,
+  githubSettings,
+  isS3Busy,
   isS3Configured,
+  onAddGithubRepositoryType,
+  onDeleteGithubRepositoryType,
   onExport,
   onFallbackEmojiChange,
   onFrequentSortChange,
+  onGithubRepositoryTypeEmojiChange,
   onImport,
-  onOpenGithubSettings,
-  onOpenS3Sync,
   onPullRemoteFromS3,
   onPushLocalToS3,
+  onRemoveGithubSettings,
   onRunS3Backup,
+  onSaveGithubSettings,
+  onSaveS3SyncSettings,
   s3Operation,
-  s3Status,
+  s3SyncSettings,
 }: {
   fallbackEmojiEnabled: boolean
   frequentSortEnabled: boolean
+  githubRepositoryTypeEmojiEnabled: boolean
+  githubRepositoryTypes: GithubUserListSnapshot
+  githubSettings: GithubSettings
+  isS3Busy: boolean
   isS3Configured: boolean
+  onAddGithubRepositoryType: (name: string) => Promise<void>
+  onDeleteGithubRepositoryType: (typeKey: string) => void
   onExport: () => void
   onFallbackEmojiChange: (enabled: boolean) => void
   onFrequentSortChange: (enabled: boolean) => void
+  onGithubRepositoryTypeEmojiChange: (enabled: boolean) => Promise<void>
   onImport: () => void
-  onOpenGithubSettings: () => void
-  onOpenS3Sync: () => void
   onPullRemoteFromS3: () => void
   onPushLocalToS3: () => void
+  onRemoveGithubSettings: () => Promise<void>
   onRunS3Backup: () => void
+  onSaveGithubSettings: (token: string) => Promise<void>
+  onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
   s3Operation: 'backup' | 'pull' | 'push' | null
-  s3Status: string
+  s3SyncSettings: S3SyncSettings
 }) {
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const buttonRef = useRef<HTMLButtonElement | null>(null)
-  const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null)
-
-  const toggleMenu = () => {
-    if (menuPosition) {
-      setMenuPosition(null)
-      return
-    }
-
-    const rect = buttonRef.current?.getBoundingClientRect()
-    if (!rect) {
-      return
-    }
-
-    setMenuPosition({
-      left: Math.min(rect.right + 6, window.innerWidth - 132),
-      top: Math.min(Math.max(8, rect.top - 4), window.innerHeight - 96),
-    })
-  }
-
-  useEffect(() => {
-    if (!menuPosition) {
-      return
-    }
-
-    const handlePointerDown = (event: MouseEvent) => {
-      if (event.target instanceof Node && rootRef.current?.contains(event.target)) {
-        return
-      }
-
-      setMenuPosition(null)
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setMenuPosition(null)
-      }
-    }
-
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [menuPosition])
-
   return (
-    <div ref={rootRef} className="relative">
-      <button
-        ref={buttonRef}
-        type="button"
-        aria-label="空间设置"
-        onClick={toggleMenu}
-        className={clsx(
-          'inline-flex size-7 items-center justify-center rounded-md text-[var(--muted)] transition-[color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:text-[var(--text-strong)]',
-          menuPosition ? 'text-[var(--text-strong)]' : '',
-        )}
-      >
-        <Settings className="size-3.5" />
-      </button>
-      {menuPosition ? (
-        <div
-          style={{ left: menuPosition.left, top: menuPosition.top }}
-          className="fixed z-50 w-[10rem] rounded-md bg-white p-1 shadow-[var(--card-shadow-strong)] outline outline-1 outline-black/6"
-        >
-          <MenuAction
-            icon={<Upload className="size-3.5" />}
-            label="导入"
-            onClick={() => {
-              setMenuPosition(null)
-              onImport()
-            }}
-          />
-          <MenuAction
-            icon={<Download className="size-3.5" />}
-            label="导出"
-            onClick={() => {
-              setMenuPosition(null)
-              onExport()
-            }}
-          />
-          <div className="my-1 border-t border-black/6 pt-1">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={fallbackEmojiEnabled}
-              onClick={() => onFallbackEmojiChange(!fallbackEmojiEnabled)}
-              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--text-strong)] transition-colors [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
-            >
-              <span className="flex items-center gap-2">
-                <Smile className="size-3.5" />
-                <span>回退emoji</span>
-              </span>
-              <SwitchIndicator checked={fallbackEmojiEnabled} />
-            </button>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={frequentSortEnabled}
-              onClick={() => onFrequentSortChange(!frequentSortEnabled)}
-              className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[var(--text-strong)] transition-colors [@media(hover:hover)]:hover:bg-[var(--surface-muted)]"
-            >
-              <span className="flex items-center gap-2">
-                <ArrowDownWideNarrow className="size-3.5" />
-                <span>常用排序</span>
-              </span>
-              <SwitchIndicator checked={frequentSortEnabled} />
-            </button>
-          </div>
-          <MenuAction
-            icon={<GitBranch className="size-3.5" />}
-            label="Github配置"
-            onClick={() => {
-              setMenuPosition(null)
-              onOpenGithubSettings()
-            }}
-          />
-          <MenuAction
-            icon={<Cloud className="size-3.5" />}
-            label="S3配置"
-            onClick={() => {
-              setMenuPosition(null)
-              onOpenS3Sync()
-            }}
-          />
-          <MenuAction
-            disabled={!isS3Configured || s3Operation !== null}
-            icon={<CloudUpload className={clsx('size-3.5', s3Operation === 'push' ? 'animate-pulse motion-reduce:animate-none' : '')} />}
-            label="本地覆盖远程"
-            onClick={() => {
-              setMenuPosition(null)
-              onPushLocalToS3()
-            }}
-          />
-          <MenuAction
-            disabled={!isS3Configured || s3Operation !== null}
-            icon={<CloudDownload className={clsx('size-3.5', s3Operation === 'pull' ? 'animate-pulse motion-reduce:animate-none' : '')} />}
-            label="远程覆盖本地"
-            onClick={() => {
-              setMenuPosition(null)
-              onPullRemoteFromS3()
-            }}
-          />
-          <MenuAction
-            disabled={!isS3Configured || s3Operation !== null}
-            icon={<SaveAll className="size-3.5" />}
-            label="备份"
-            onClick={() => {
-              setMenuPosition(null)
-              onRunS3Backup()
-            }}
-          />
-          <div className="px-2 pb-1 pt-0.5 text-[11px] leading-4 text-[var(--muted)]">
-            {s3Operation === 'push' ? '上传中' : s3Operation === 'pull' ? '下载中' : s3Operation === 'backup' ? '备份中' : s3Status}
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      <header className="shrink-0 px-4 py-2">
+        <div className="flex min-h-8 items-center gap-2.5">
+          <h2 className="text-[18px] font-semibold text-[var(--text-strong)]">设置</h2>
+          <div className="rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)]">
+            4 组 / 10 项
           </div>
         </div>
-      ) : null}
+      </header>
+
+      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 pb-3">
+        <div className="space-y-3">
+          <SettingsSection count={2} title="通用" toneKey="settings-general">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-2">
+              <SettingsToggle
+                checked={fallbackEmojiEnabled}
+                icon={<Smile className="size-4" />}
+                label="回退 emoji"
+                onChange={onFallbackEmojiChange}
+              />
+              <SettingsToggle
+                checked={frequentSortEnabled}
+                icon={<ArrowDownWideNarrow className="size-4" />}
+                label="常用排序"
+                onChange={onFrequentSortChange}
+              />
+            </div>
+          </SettingsSection>
+
+          <SettingsSection count={2} title="数据" toneKey="settings-data">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-2">
+              <SettingsAction icon={<Upload className="size-4" />} label="导入" onClick={onImport} />
+              <SettingsAction icon={<Download className="size-4" />} label="导出" onClick={onExport} />
+            </div>
+          </SettingsSection>
+
+          <SettingsSection count={2} title="Github" toneKey="settings-github">
+            <GithubSettingsPanel
+              key={githubSettings.token ? 'configured' : 'unconfigured'}
+              emojiEnabled={githubRepositoryTypeEmojiEnabled}
+              repositoryTypes={githubRepositoryTypes}
+              settings={githubSettings}
+              onAddRepositoryType={onAddGithubRepositoryType}
+              onDeleteRepositoryType={onDeleteGithubRepositoryType}
+              onEmojiEnabledChange={onGithubRepositoryTypeEmojiChange}
+              onRemove={onRemoveGithubSettings}
+              onSave={onSaveGithubSettings}
+            />
+          </SettingsSection>
+
+          <SettingsSection count={4} title="S3 同步" toneKey="settings-s3">
+            <div className="rounded-md bg-white p-3 shadow-[var(--card-shadow)]">
+              <S3SyncSettingsPanel
+                isBusy={isS3Busy}
+                settings={s3SyncSettings}
+                onSave={onSaveS3SyncSettings}
+              />
+            </div>
+            <div className="mt-2 grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2">
+              <SettingsAction
+                disabled={!isS3Configured || s3Operation !== null}
+                icon={<CloudUpload className={clsx('size-4', s3Operation === 'push' ? 'animate-pulse motion-reduce:animate-none' : '')} />}
+                label={s3Operation === 'push' ? '上传中' : '本地覆盖远程'}
+                onClick={onPushLocalToS3}
+              />
+              <SettingsAction
+                disabled={!isS3Configured || s3Operation !== null}
+                icon={<CloudDownload className={clsx('size-4', s3Operation === 'pull' ? 'animate-pulse motion-reduce:animate-none' : '')} />}
+                label={s3Operation === 'pull' ? '下载中' : '远程覆盖本地'}
+                onClick={onPullRemoteFromS3}
+              />
+              <SettingsAction
+                disabled={!isS3Configured || s3Operation !== null}
+                icon={<SaveAll className={clsx('size-4', s3Operation === 'backup' ? 'animate-pulse motion-reduce:animate-none' : '')} />}
+                label={s3Operation === 'backup' ? '备份中' : '备份'}
+                onClick={onRunS3Backup}
+              />
+            </div>
+          </SettingsSection>
+        </div>
+      </div>
     </div>
+  )
+}
+
+function SettingsSection({
+  children,
+  count,
+  title,
+  toneKey,
+}: {
+  children: ReactNode
+  count: number
+  title: string
+  toneKey: string
+}) {
+  return (
+    <section
+      style={groupToneStyle(toneKey)}
+      className="rounded-md bg-[var(--group-background)] p-2.5"
+    >
+      <div className="-mx-2.5 -mt-2.5 mb-2 flex min-h-8 items-center rounded-t-md bg-[var(--group-background)] px-2.5 pb-1 pt-2.5 shadow-[0_1px_0_rgba(55,53,47,0.06)]">
+        <div className="flex min-w-0 items-center gap-1 rounded-md bg-[var(--group-label)] px-1.5 py-0.5">
+          <span className="size-2 shrink-0 rounded-full bg-[var(--group-accent)]" aria-hidden="true" />
+          <h3 className="px-1 text-[15px] font-medium leading-5 text-[var(--text-strong)]">{title}</h3>
+          <span className="px-1 py-0.5 text-[11px] text-[var(--group-accent)] [font-variant-numeric:tabular-nums]">{count}</span>
+        </div>
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function SettingsToggle({
+  checked,
+  icon,
+  label,
+  onChange,
+}: {
+  checked: boolean
+  icon: ReactNode
+  label: string
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className="flex min-h-10 w-full items-center justify-between gap-3 rounded-md bg-white px-3 text-left text-[13px] font-medium text-[var(--text-strong)] shadow-[var(--card-shadow)] transition-[box-shadow,transform] duration-200 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:hover)]:hover:shadow-[var(--card-shadow-strong)]"
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="shrink-0 text-[var(--muted)]">{icon}</span>
+        <span className="truncate">{label}</span>
+      </span>
+      <SwitchIndicator checked={checked} />
+    </button>
+  )
+}
+
+function SettingsAction({
+  disabled = false,
+  icon,
+  label,
+  onClick,
+}: {
+  disabled?: boolean
+  icon: ReactNode
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="flex min-h-10 w-full items-center gap-2 rounded-md bg-white px-3 text-left text-[13px] font-medium text-[var(--text-strong)] shadow-[var(--card-shadow)] transition-[box-shadow,transform,opacity] duration-200 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 enabled:[@media(hover:hover)]:hover:shadow-[var(--card-shadow-strong)] disabled:cursor-not-allowed disabled:opacity-45"
+    >
+      <span className="shrink-0 text-[var(--muted)]">{icon}</span>
+      <span className="min-w-0 truncate">{label}</span>
+    </button>
   )
 }
 
@@ -3372,26 +3397,18 @@ type WorkspaceDialogModalProps = {
   activeSpace: Space
   dialog: WorkspaceDialog
   githubRepositoryTypes: GithubUserListSnapshot
-  githubRepositoryTypeEmojiEnabled: boolean
   githubRepositoryTypeMigration: GithubRepositoryTypeMigrationPreview | null
-  githubSettings: GithubSettings
   workspace: WorkspaceState
   onAddBookmark: (groupId: string, draft: BookmarkDraft) => void
   onAddGroup: (name: string) => void
   onAddSpace: (name: string) => void
-  onAddGithubRepositoryType: (name: string) => Promise<void>
   onClose: () => void
   onDeleteBookmark: (groupId: string, bookmarkId: string) => void
   onRequestDeleteBookmark: (groupId: string, bookmarkId: string) => void
   onDeleteGroup: (groupId: string) => void
   onDeleteSpace: (spaceId: string) => void
   onDeleteGithubRepositoryType: (typeKey: string) => Promise<void>
-  onRequestDeleteGithubRepositoryType: (typeKey: string) => void
-  onGithubRepositoryTypeEmojiChange: (enabled: boolean) => Promise<void>
-  onRemoveGithubSettings: () => Promise<void>
   onResetBookmarkClickStats: (bookmarkId: string) => void
-  onSaveGithubSettings: (token: string) => Promise<void>
-  onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
   onRenameSpace: (spaceId: string, name: string) => void
   onUpdateBookmark: (
     sourceSpaceId: string,
@@ -3401,8 +3418,6 @@ type WorkspaceDialogModalProps = {
     targetSpaceId: string,
     targetGroupId: string,
   ) => void
-  s3SyncSettings: S3SyncSettings
-  isS3Busy: boolean
   isGithubRepositoryTypeMigrating: boolean
   onMigrateGithubRepositoryTypes: () => Promise<void>
 }
@@ -3525,30 +3540,20 @@ function WorkspaceDialogModal({
   activeSpace,
   dialog,
   githubRepositoryTypes,
-  githubRepositoryTypeEmojiEnabled,
   githubRepositoryTypeMigration,
-  githubSettings,
   workspace,
   onAddBookmark,
   onAddGroup,
   onAddSpace,
-  onAddGithubRepositoryType,
   onClose,
   onDeleteBookmark,
   onRequestDeleteBookmark,
   onDeleteGroup,
   onDeleteSpace,
   onDeleteGithubRepositoryType,
-  onRequestDeleteGithubRepositoryType,
-  onGithubRepositoryTypeEmojiChange,
-  onRemoveGithubSettings,
   onResetBookmarkClickStats,
-  onSaveGithubSettings,
-  onSaveS3SyncSettings,
   onRenameSpace,
   onUpdateBookmark,
-  s3SyncSettings,
-  isS3Busy,
   isGithubRepositoryTypeMigrating,
   onMigrateGithubRepositoryTypes,
 }: WorkspaceDialogModalProps) {
@@ -3567,35 +3572,6 @@ function WorkspaceDialogModal({
 
   if (dialog.type === 'create-space') {
     body = <NameComposer autoFocus placeholder="输入空间名称" submitLabel="创建" onCancel={onClose} onSubmit={onAddSpace} />
-  }
-
-  if (dialog.type === 's3-sync') {
-    title = 'S3 同步'
-    body = (
-      <S3SyncSettingsPanel
-        isBusy={isS3Busy}
-        settings={s3SyncSettings}
-        onCancel={onClose}
-        onSave={onSaveS3SyncSettings}
-      />
-    )
-  }
-
-  if (dialog.type === 'github-settings') {
-    title = 'Github 配置'
-    body = (
-      <GithubSettingsPanel
-        emojiEnabled={githubRepositoryTypeEmojiEnabled}
-        repositoryTypes={githubRepositoryTypes}
-        settings={githubSettings}
-        onAddRepositoryType={onAddGithubRepositoryType}
-        onCancel={onClose}
-        onDeleteRepositoryType={onRequestDeleteGithubRepositoryType}
-        onEmojiEnabledChange={onGithubRepositoryTypeEmojiChange}
-        onRemove={onRemoveGithubSettings}
-        onSave={onSaveGithubSettings}
-      />
-    )
   }
 
   if (dialog.type === 'migrate-github-repository-types' && githubRepositoryTypeMigration) {
@@ -3807,7 +3783,7 @@ function S3SyncSettingsPanel({
 }: {
   isBusy: boolean
   settings: S3SyncSettings
-  onCancel: () => void
+  onCancel?: () => void
   onSave: (config: S3SyncConfig, enabled: boolean) => Promise<void>
 }) {
   const [config, setConfig] = useState(settings.config)
@@ -3826,7 +3802,7 @@ function S3SyncSettingsPanel({
         setIsSubmitting(true)
         setError(null)
         onSave(config, enabled)
-          .then(onCancel)
+          .then(() => onCancel?.())
           .catch((submitError: unknown) => {
             setError(submitError instanceof Error ? submitError.message : '保存失败')
           })
@@ -3875,15 +3851,16 @@ function S3SyncSettingsPanel({
         </div>
       </div>
 
-      <label className="mt-3 flex items-center justify-between gap-3 rounded-md bg-[var(--surface-muted)] px-2.5 py-2">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        onClick={() => setEnabled((current) => !current)}
+        className="mt-3 flex w-full items-center justify-between gap-3 rounded-md bg-[var(--surface-muted)] px-2.5 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
+      >
         <span className="text-[13px] font-medium text-[var(--text-strong)]">自动同步</span>
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(event) => setEnabled(event.currentTarget.checked)}
-          className="h-4 w-4 accent-[var(--accent)]"
-        />
-      </label>
+        <SwitchIndicator checked={enabled} />
+      </button>
 
       <div className="mt-3 rounded-md bg-[var(--surface-muted)] px-2.5 py-2 text-[12px] leading-5 text-[var(--muted)]">
         <div className="font-medium text-[var(--text-strong)]">{describeS3SyncStatus(settings)}</div>
@@ -3897,13 +3874,15 @@ function S3SyncSettingsPanel({
       </div>
 
       <div className="mt-3 flex items-center justify-end gap-1.5">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
-        >
-          取消
-        </button>
+        {onCancel ? (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.95] [@media(hover:hover)]:hover:bg-[var(--panel)] [@media(hover:hover)]:hover:text-[var(--text-strong)]"
+          >
+            取消
+          </button>
+        ) : null}
         <button
           type="submit"
           disabled={isSubmitting || isBusy}

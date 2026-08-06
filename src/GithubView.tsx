@@ -237,7 +237,7 @@ export function GithubRepositoryView({
           </div>
 
           <form
-            className="relative ml-auto min-w-32 flex-1"
+            className="relative ml-auto min-w-32 basis-40 grow-0 shrink-0 transition-[flex-grow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-within:grow focus-within:shrink"
             role="search"
             action="https://github.com/search"
             method="get"
@@ -1440,7 +1440,7 @@ export function GithubSettingsPanel({
 }: {
   emojiEnabled: boolean
   onAddRepositoryType: (name: string) => Promise<void>
-  onCancel: () => void
+  onCancel?: () => void
   onDeleteRepositoryType: (typeKey: string) => void
   onEmojiEnabledChange: (enabled: boolean) => Promise<void>
   onRemove: () => Promise<void>
@@ -1448,7 +1448,7 @@ export function GithubSettingsPanel({
   repositoryTypes: GithubUserListSnapshot
   settings: GithubSettings
 }) {
-  const [token, setToken] = useState('')
+  const [token, setToken] = useState(settings.token)
   const [error, setError] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [typeName, setTypeName] = useState('')
@@ -1465,7 +1465,7 @@ export function GithubSettingsPanel({
     setError(null)
     try {
       await onSave(token)
-      onCancel()
+      onCancel?.()
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : '保存失败')
     } finally {
@@ -1487,82 +1487,85 @@ export function GithubSettingsPanel({
   }
 
   return (
-    <div className="font-medium">
-      {isConfigured ? (
-        <div className="mb-3 flex items-center gap-2 rounded-md bg-[var(--surface-muted)] px-2.5 py-2 text-[12px] text-[var(--muted)]">
-          <GitBranch className="size-3.5 shrink-0" />
-          <span className="truncate">已连接 @{settings.login || 'Github 用户'}</span>
-        </div>
-      ) : null}
-
-      <form
-        onSubmit={(event) => {
-          event.preventDefault()
-          void submit()
-        }}
-      >
-        <label htmlFor="github-token" className="block">
-          <span className="mb-1 block text-[12px] font-medium text-[var(--muted)]">Personal access token</span>
-          <input
-            id="github-token"
-            autoFocus
-            type="password"
-            autoComplete="off"
-            value={token}
-            aria-describedby={error ? 'github-token-error' : undefined}
-            aria-invalid={Boolean(error)}
-            onChange={(event) => setToken(event.currentTarget.value)}
-            placeholder={isConfigured ? '输入新 Token 以替换' : 'ghp_... 或 github_pat_...'}
-            className="w-full rounded-md bg-[var(--panel)] px-2.5 py-2 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] focus-visible:shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22)]"
-          />
-        </label>
-
-        {error ? (
-          <div id="github-token-error" role="alert" className="mt-2 text-[12px] leading-5 text-red-700">
-            {error}
+    <div className="space-y-2 font-medium">
+      <div className="rounded-md bg-white p-3 shadow-[var(--card-shadow)]">
+        {isConfigured ? (
+          <div className="mb-3 flex items-center gap-2 rounded-md bg-[var(--surface-muted)] px-2.5 py-2 text-[12px] text-[var(--muted)]">
+            <GitBranch className="size-3.5 shrink-0" />
+            <span className="truncate">已连接 @{settings.login || 'Github 用户'}</span>
           </div>
         ) : null}
 
-        <div className="mt-3 flex items-center gap-1.5">
-          {isConfigured ? (
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={() => {
-                if (!window.confirm('确定移除 Github Token 吗？')) {
-                  return
-                }
-                setIsSubmitting(true)
-                setError(null)
-                onRemove()
-                  .then(onCancel)
-                  .catch((removeError: unknown) => setError(removeError instanceof Error ? removeError.message : '移除失败'))
-                  .finally(() => setIsSubmitting(false))
-              }}
-              className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-red-600 transition-[background-color,transform] active:scale-[0.95] enabled:hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-55"
-            >
-              移除 Token
-            </button>
-          ) : null}
-          <div className="flex-1" />
-          <button
-            type="button"
-            onClick={onCancel}
-            className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] active:scale-[0.95] hover:bg-[var(--panel)] hover:text-[var(--text-strong)]"
-          >
-            取消
-          </button>
-          <button
-            type="submit"
-            disabled={!token.trim() || isSubmitting}
-            className="inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white transition-[filter,opacity,transform] active:scale-[0.95] enabled:hover:brightness-[1.03] disabled:cursor-not-allowed disabled:opacity-55"
-          >
-            {isSubmitting ? '验证中' : isConfigured ? '验证并替换' : '验证并保存'}
-          </button>
-        </div>
-      </form>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void submit()
+          }}
+        >
+          <label htmlFor="github-token" className="block">
+            <span className="mb-1 block text-[12px] font-medium text-[var(--muted)]">Personal access token</span>
+            <input
+              id="github-token"
+              type="password"
+              autoComplete="off"
+              value={token}
+              aria-describedby={error ? 'github-token-error' : undefined}
+              aria-invalid={Boolean(error)}
+              onChange={(event) => setToken(event.currentTarget.value)}
+              placeholder="ghp_... 或 github_pat_..."
+              className="w-full rounded-md bg-[var(--panel)] px-2.5 py-2 text-[13px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] focus-visible:shadow-[inset_0_0_0_1px_rgba(39,118,84,0.22)]"
+            />
+          </label>
 
-      <section className="mt-4 border-t border-black/6 pt-4">
+          {error ? (
+            <div id="github-token-error" role="alert" className="mt-2 text-[12px] leading-5 text-red-700">
+              {error}
+            </div>
+          ) : null}
+
+          <div className="mt-3 flex items-center gap-1.5">
+            {isConfigured ? (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  if (!window.confirm('确定移除 Github Token 吗？')) {
+                    return
+                  }
+                  setIsSubmitting(true)
+                  setError(null)
+                  onRemove()
+                    .then(() => onCancel?.())
+                    .catch((removeError: unknown) => setError(removeError instanceof Error ? removeError.message : '移除失败'))
+                    .finally(() => setIsSubmitting(false))
+                }}
+                className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-red-600 transition-[background-color,transform] active:scale-[0.95] enabled:hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-55"
+              >
+                移除 Token
+              </button>
+            ) : null}
+            <div className="flex-1" />
+            {onCancel ? (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="inline-flex min-h-8 items-center rounded-md px-2.5 text-[13px] text-[var(--muted)] transition-[background-color,color,transform] active:scale-[0.95] hover:bg-[var(--panel)] hover:text-[var(--text-strong)]"
+              >
+                取消
+              </button>
+            ) : null}
+            <button
+              type="submit"
+              disabled={!token.trim() || isSubmitting}
+              className="inline-flex min-h-8 items-center rounded-md bg-[var(--accent)] px-2.5 text-[13px] font-medium text-white transition-[filter,opacity,transform] active:scale-[0.95] enabled:hover:brightness-[1.03] disabled:cursor-not-allowed disabled:opacity-55"
+            >
+              {isSubmitting ? '验证中' : isConfigured ? '验证并替换' : '验证并保存'}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <section className="rounded-md bg-white p-3 shadow-[var(--card-shadow)]">
         <div className="flex items-center justify-between gap-3">
           <span className="text-[13px] text-[var(--text-strong)]">仓库类型</span>
           <button
