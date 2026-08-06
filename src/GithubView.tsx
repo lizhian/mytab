@@ -993,6 +993,9 @@ function ExpandedRepositoryDetails({
   samples: StarTrendSample[]
   selectedTypeKeys: ReadonlySet<string>
 }) {
+  const [isRepositoryTypeSearchOpen, setIsRepositoryTypeSearchOpen] = useState(false)
+  const [repositoryTypeSearchQuery, setRepositoryTypeSearchQuery] = useState('')
+  const repositoryTypeSearchInputRef = useRef<HTMLInputElement | null>(null)
   const latest = samples[samples.length - 1]
   const totalStarCount = repository.stargazerCount ?? latest?.starCount
   const thirtyDayChange = calculateThirtyDayStarChange(samples)
@@ -1004,6 +1007,23 @@ function ExpandedRepositoryDetails({
       sensitivity: 'base',
     })
   })
+  const normalizedRepositoryTypeSearchQuery = normalizeGithubUserListName(repositoryTypeSearchQuery)
+  const visibleRepositoryTypes = normalizedRepositoryTypeSearchQuery
+    ? orderedRepositoryTypes.filter((type) => (
+        normalizeGithubUserListName(type.name).includes(normalizedRepositoryTypeSearchQuery)
+      ))
+    : orderedRepositoryTypes
+
+  useEffect(() => {
+    if (isRepositoryTypeSearchOpen) {
+      repositoryTypeSearchInputRef.current?.focus()
+    }
+  }, [isRepositoryTypeSearchOpen])
+
+  const closeRepositoryTypeSearch = () => {
+    setIsRepositoryTypeSearchOpen(false)
+    setRepositoryTypeSearchQuery('')
+  }
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_280px] text-left">
@@ -1023,7 +1043,7 @@ function ExpandedRepositoryDetails({
       </section>
 
       <div className="col-span-2 flex min-h-12 flex-wrap items-start gap-1.5 border-t border-black/6 px-4 py-3">
-          {orderedRepositoryTypes.map((type) => {
+          {visibleRepositoryTypes.map((type) => {
             const isSelected = selectedTypeKeys.has(type.key)
             return (
               <RepositoryTypeChip
@@ -1037,11 +1057,60 @@ function ExpandedRepositoryDetails({
               />
             )
           })}
+        {normalizedRepositoryTypeSearchQuery && visibleRepositoryTypes.length === 0 ? (
+          <span role="status" className="inline-flex h-6 items-center text-[12px] text-[var(--muted)]">
+            没有匹配的仓库类型
+          </span>
+        ) : null}
         <RepositoryTypeCreator
           disabled={isRepositoryTypePending}
           repository={repository}
           onCreate={onAddRepositoryType}
         />
+        {isRepositoryTypeSearchOpen ? (
+          <div className="flex h-7 w-40 min-w-0 items-center rounded-md border border-black/10 bg-[var(--surface)] focus-within:border-[var(--accent)]/45 focus-within:ring-2 focus-within:ring-[var(--accent)]/20">
+            <Search className="ml-2 size-3.5 shrink-0 text-[var(--muted)]" aria-hidden="true" />
+            <label className="sr-only" htmlFor={`github-repository-type-search-${repository.id}`}>
+              搜索仓库类型
+            </label>
+            <input
+              ref={repositoryTypeSearchInputRef}
+              id={`github-repository-type-search-${repository.id}`}
+              type="text"
+              role="searchbox"
+              autoComplete="off"
+              value={repositoryTypeSearchQuery}
+              onChange={(event) => setRepositoryTypeSearchQuery(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  closeRepositoryTypeSearch()
+                }
+              }}
+              placeholder="搜索类型"
+              className="h-full min-w-0 flex-1 appearance-none bg-transparent px-1.5 text-[11px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)]"
+            />
+            <button
+              type="button"
+              aria-label="关闭仓库类型搜索"
+              title="关闭搜索"
+              onClick={closeRepositoryTypeSearch}
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-r-md text-[var(--muted)] transition-colors hover:text-[var(--text-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
+            >
+              <X className="size-3" aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            aria-label="搜索仓库类型"
+            title="搜索仓库类型"
+            onClick={() => setIsRepositoryTypeSearchOpen(true)}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-[color,transform] hover:text-[var(--text-strong)] active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
+          >
+            <Search className="size-3.5" aria-hidden="true" />
+          </button>
+        )}
       </div>
     </div>
   )

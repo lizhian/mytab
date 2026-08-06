@@ -71,3 +71,7 @@ export default defineConfig([
   },
 ])
 ```
+
+## 友情链接
+
+- [Linux.do](https://linux.do/)
