@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  calculateDailyStarIncrements,
   calculateThirtyDayStarChange,
   calculateSevenDayStarChange,
+  calculateTodayStarChange,
   emptyGithubStarHistory,
   getGithubRepositoryStarSamples,
   mergeGithubStarHistories,
@@ -122,6 +124,29 @@ test('thirty-day change uses the earliest retained sample', () => {
     { date: '2026-08-05', starCount: 130 },
   ]), 0)
   assert.equal(calculateThirtyDayStarChange([]), undefined)
+})
+
+test('daily increments compare each sample with the previous calendar day', () => {
+  assert.deepEqual(calculateDailyStarIncrements([
+    { date: '2026-08-03', starCount: 103 },
+    { date: '2026-08-01', starCount: 100 },
+    { date: '2026-08-04', starCount: 101 },
+  ]), [
+    { date: '2026-08-04', change: -2 },
+  ])
+})
+
+test('today change requires samples for both today and yesterday', () => {
+  const now = new Date(2026, 7, 7, 12)
+
+  assert.equal(calculateTodayStarChange([
+    { date: '2026-08-06', starCount: 100 },
+    { date: '2026-08-07', starCount: 104 },
+  ], now), 4)
+  assert.equal(calculateTodayStarChange([
+    { date: '2026-08-05', starCount: 100 },
+    { date: '2026-08-07', starCount: 104 },
+  ], now), undefined)
 })
 
 test('repository history survives a rename because it is keyed by repository id', () => {

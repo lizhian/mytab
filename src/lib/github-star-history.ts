@@ -197,6 +197,29 @@ export function calculateThirtyDayStarChange(samples: Array<{ date: string; star
   return sorted[sorted.length - 1].starCount - sorted[0].starCount
 }
 
+export function calculateDailyStarIncrements(samples: Array<{ date: string; starCount: number }>) {
+  const sorted = [...samples].sort((first, second) => first.date.localeCompare(second.date))
+
+  return sorted.slice(1).flatMap((sample, index) => {
+    const previous = sorted[index]
+    const previousDate = parseLocalDateKey(sample.date)
+    previousDate.setDate(previousDate.getDate() - 1)
+
+    return previous.date === toLocalDateKey(previousDate)
+      ? [{ date: sample.date, change: sample.starCount - previous.starCount }]
+      : []
+  })
+}
+
+export function calculateTodayStarChange(
+  samples: Array<{ date: string; starCount: number }>,
+  now = new Date(),
+) {
+  return calculateDailyStarIncrements(samples)
+    .find((increment) => increment.date === toLocalDateKey(now))
+    ?.change
+}
+
 export function parseGithubStarHistory(input: unknown): GithubStarHistory {
   if (!isRecord(input) || input.schemaVersion !== GITHUB_STAR_HISTORY_SCHEMA_VERSION) {
     throw new Error('Star 趋势数据格式无效')

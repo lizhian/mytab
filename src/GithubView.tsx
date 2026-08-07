@@ -35,8 +35,10 @@ import {
   type GithubSettings,
 } from './lib/github'
 import {
+  calculateDailyStarIncrements,
   calculateThirtyDayStarChange,
   calculateSevenDayStarChange,
+  calculateTodayStarChange,
   getGithubRepositoryStarSamples,
   type GithubStarHistory,
 } from './lib/github-star-history'
@@ -1000,6 +1002,7 @@ function ExpandedRepositoryDetails({
   const totalStarCount = repository.stargazerCount ?? latest?.starCount
   const thirtyDayChange = calculateThirtyDayStarChange(samples)
   const sevenDayChange = calculateSevenDayStarChange(samples)
+  const todayChange = calculateTodayStarChange(samples)
   const orderedRepositoryTypes = [...repositoryTypes].sort((left, right) => {
     const selectedComparison = Number(selectedTypeKeys.has(right.key)) - Number(selectedTypeKeys.has(left.key))
     return selectedComparison || left.name.localeCompare(right.name, 'zh-CN', {
@@ -1045,7 +1048,7 @@ function ExpandedRepositoryDetails({
   }
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_280px] text-left">
+    <div className="grid grid-cols-[minmax(0,1fr)_340px] text-left">
       <section className="min-w-0 px-4 py-3.5">
         <p className="text-[13px] font-medium leading-5 text-[var(--text-strong)]">
           {repository.description || '暂无仓库描述'}
@@ -1053,12 +1056,13 @@ function ExpandedRepositoryDetails({
       </section>
 
       <section className="border-l border-black/6 px-4 py-3">
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-4 gap-2">
           <RepositoryStarMetric align="left" label="Star" type="total" value={totalStarCount} />
           <RepositoryStarMetric align="center" label="30天" type="trend" value={thirtyDayChange} />
-          <RepositoryStarMetric align="right" label="7天" type="trend" value={sevenDayChange} />
+          <RepositoryStarMetric align="center" label="7天" type="trend" value={sevenDayChange} />
+          <RepositoryStarMetric align="right" label="今天" type="trend" value={todayChange} />
         </div>
-        <DeferredStarTrendChart repository={repository} samples={samples} />
+        <DeferredStarIncrementChart repository={repository} samples={samples} />
       </section>
 
       <div className="col-span-2 flex min-h-12 flex-wrap items-start gap-1.5 border-t border-black/6 px-4 py-3">
@@ -1198,7 +1202,7 @@ function RepositoryStarMetric({
   )
 }
 
-function DeferredStarTrendChart({
+function DeferredStarIncrementChart({
   repository,
   samples,
 }: {
@@ -1244,19 +1248,26 @@ function DeferredStarTrendChart({
     return <div aria-hidden="true" className="h-[98px]" />
   }
 
-  const chart = buildStarTrendChart(samples)
+  const chart = buildStarIncrementChart(samples)
+  if (!chart) {
+    return (
+      <div className="flex h-[98px] items-center justify-center text-[11px] text-[var(--muted)]">
+        暂无增量数据
+      </div>
+    )
+  }
+
   return (
     <>
       <svg
         role="img"
-        aria-label={`${repository.nameWithOwner} 近 30 天 Star 趋势`}
-        viewBox="0 0 248 72"
+        aria-label={`${repository.nameWithOwner} 近 30 天 Star 每日增量`}
+        viewBox="0 0 308 72"
         className="mt-2 h-[72px] w-full overflow-visible"
       >
         <line x1="36" y1="8" x2="36" y2="68" stroke="var(--nav-active)" strokeWidth="1" />
-        <line x1="36" y1="8" x2="248" y2="8" stroke="var(--nav-active)" strokeWidth="1" />
+        <line x1="36" y1={chart.zeroY} x2="308" y2={chart.zeroY} stroke="var(--nav-active)" strokeWidth="1" />
         <line x1="32" y1="8" x2="36" y2="8" stroke="var(--muted)" strokeWidth="1" />
-        <line x1="36" y1="68" x2="248" y2="68" stroke="var(--nav-active)" strokeWidth="1" />
         <text
           x="30"
           y="11"
@@ -1265,18 +1276,32 @@ function DeferredStarTrendChart({
           fontWeight="500"
           fill="var(--muted)"
         >
-          {chart ? formatCompactMetric(chart.maximum) : ''}
+          {formatStarChange(chart.maximum)}
         </text>
-        <polyline
-          points={chart?.points}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        {chart?.dots.map((dot) => (
-          <circle key={dot.key} cx={dot.x} cy={dot.y} r="2" fill="var(--accent)" />
+        {chart.minimum < 0 && (
+          <text
+            x="30"
+            y="68"
+            textAnchor="end"
+            fontSize="9"
+            fontWeight="500"
+            fill="var(--muted)"
+          >
+            {formatStarChange(chart.minimum)}
+          </text>
+        )}
+        {chart.bars.map((bar) => (
+          <rect
+            key={bar.key}
+            x={bar.x}
+            y={bar.y}
+            width={bar.width}
+            height={bar.height}
+            rx="1"
+            fill={bar.change < 0 ? NEGATIVE_TREND_COLOR : 'var(--accent)'}
+          >
+            <title>{`${formatTrendDate(bar.key)} ${formatStarChange(bar.change)}`}</title>
+          </rect>
         ))}
       </svg>
       <div className="mt-1 flex items-center justify-between pl-[36px] text-[10px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
@@ -1287,35 +1312,44 @@ function DeferredStarTrendChart({
   )
 }
 
-function buildStarTrendChart(samples: StarTrendSample[]) {
-  if (samples.length === 0) {
+function buildStarIncrementChart(samples: StarTrendSample[]) {
+  const increments = calculateDailyStarIncrements(samples)
+  if (increments.length === 0) {
     return null
   }
 
-  const counts = samples.map((sample) => sample.starCount)
-  const minimum = Math.min(...counts)
-  const maximum = Math.max(...counts)
-  const range = maximum - minimum
+  const changes = increments.map((increment) => increment.change)
+  const minimum = Math.min(0, ...changes)
+  const maximum = Math.max(0, ...changes)
+  const range = maximum - minimum || 1
   const latestDay = dateKeyToUtcDay(samples[samples.length - 1].date)
   const firstDay = latestDay - 29
   const left = 38
-  const right = 248
+  const right = 308
   const top = 8
   const bottom = 68
   const width = right - left
   const height = bottom - top
-  const dots = samples.map((sample) => {
-    const x = left + Math.max(0, Math.min(width, ((dateKeyToUtcDay(sample.date) - firstDay) / 29) * width))
-    const y = range === 0
-      ? top + height / 2
-      : top + (1 - (sample.starCount - minimum) / range) * height
-    return { key: sample.date, x, y }
+  const zeroY = top + (maximum / range) * height
+  const barWidth = 5
+  const bars = increments.map((increment) => {
+    const centerX = left + Math.max(0, Math.min(width, ((dateKeyToUtcDay(increment.date) - firstDay) / 29) * width))
+    const valueY = top + ((maximum - increment.change) / range) * height
+    return {
+      key: increment.date,
+      change: increment.change,
+      x: centerX - barWidth / 2,
+      y: Math.min(valueY, zeroY),
+      width: barWidth,
+      height: Math.max(1, Math.abs(valueY - zeroY)),
+    }
   })
 
   return {
-    dots,
+    bars,
+    minimum,
     maximum,
-    points: dots.map(({ x, y }) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' '),
+    zeroY,
   }
 }
 
