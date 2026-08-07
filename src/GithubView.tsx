@@ -3,7 +3,6 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  Check,
   ChevronDown,
   ChevronsDown,
   ChevronsUp,
@@ -15,7 +14,6 @@ import {
   Search,
   Smile,
   Trash2,
-  X,
 } from 'lucide-react'
 import {
   Fragment,
@@ -995,6 +993,8 @@ function ExpandedRepositoryDetails({
 }) {
   const [isRepositoryTypeSearchOpen, setIsRepositoryTypeSearchOpen] = useState(false)
   const [repositoryTypeSearchQuery, setRepositoryTypeSearchQuery] = useState('')
+  const [isRepositoryTypeSubmitting, setIsRepositoryTypeSubmitting] = useState(false)
+  const [repositoryTypeError, setRepositoryTypeError] = useState<string | null>(null)
   const repositoryTypeSearchInputRef = useRef<HTMLInputElement | null>(null)
   const latest = samples[samples.length - 1]
   const totalStarCount = repository.stargazerCount ?? latest?.starCount
@@ -1013,6 +1013,8 @@ function ExpandedRepositoryDetails({
         normalizeGithubUserListName(type.name).includes(normalizedRepositoryTypeSearchQuery)
       ))
     : orderedRepositoryTypes
+  const canCreateRepositoryType = Boolean(normalizedRepositoryTypeSearchQuery)
+    && visibleRepositoryTypes.length === 0
 
   useEffect(() => {
     if (isRepositoryTypeSearchOpen) {
@@ -1023,6 +1025,23 @@ function ExpandedRepositoryDetails({
   const closeRepositoryTypeSearch = () => {
     setIsRepositoryTypeSearchOpen(false)
     setRepositoryTypeSearchQuery('')
+    setRepositoryTypeError(null)
+  }
+
+  const createRepositoryType = async () => {
+    if (!canCreateRepositoryType || isRepositoryTypePending || isRepositoryTypeSubmitting) {
+      return
+    }
+    setIsRepositoryTypeSubmitting(true)
+    setRepositoryTypeError(null)
+    try {
+      await onAddRepositoryType(repository, repositoryTypeSearchQuery)
+      closeRepositoryTypeSearch()
+    } catch (submitError) {
+      setRepositoryTypeError(submitError instanceof Error ? submitError.message : '仓库类型添加失败')
+    } finally {
+      setIsRepositoryTypeSubmitting(false)
+    }
   }
 
   return (
@@ -1057,48 +1076,71 @@ function ExpandedRepositoryDetails({
               />
             )
           })}
-        {normalizedRepositoryTypeSearchQuery && visibleRepositoryTypes.length === 0 ? (
-          <span role="status" className="inline-flex h-6 items-center text-[12px] text-[var(--muted)]">
-            没有匹配的仓库类型
-          </span>
-        ) : null}
-        <RepositoryTypeCreator
-          disabled={isRepositoryTypePending}
-          repository={repository}
-          onCreate={onAddRepositoryType}
-        />
         {isRepositoryTypeSearchOpen ? (
-          <div className="flex h-7 w-40 min-w-0 items-center rounded-md border border-black/10 bg-[var(--surface)] focus-within:border-[var(--accent)]/45 focus-within:ring-2 focus-within:ring-[var(--accent)]/20">
-            <Search className="ml-2 size-3.5 shrink-0 text-[var(--muted)]" aria-hidden="true" />
-            <label className="sr-only" htmlFor={`github-repository-type-search-${repository.id}`}>
-              搜索仓库类型
-            </label>
-            <input
-              ref={repositoryTypeSearchInputRef}
-              id={`github-repository-type-search-${repository.id}`}
-              type="text"
-              role="searchbox"
-              autoComplete="off"
-              value={repositoryTypeSearchQuery}
-              onChange={(event) => setRepositoryTypeSearchQuery(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  closeRepositoryTypeSearch()
-                }
+          <div className="flex w-32 min-w-0 flex-col">
+            <form
+              role="search"
+              className="relative w-full"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void createRepositoryType()
               }}
-              placeholder="搜索类型"
-              className="h-full min-w-0 flex-1 appearance-none bg-transparent px-1.5 text-[11px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)]"
-            />
-            <button
-              type="button"
-              aria-label="关闭仓库类型搜索"
-              title="关闭搜索"
-              onClick={closeRepositoryTypeSearch}
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-r-md text-[var(--muted)] transition-colors hover:text-[var(--text-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
             >
-              <X className="size-3" aria-hidden="true" />
-            </button>
+              <label className="sr-only" htmlFor={`github-repository-type-search-${repository.id}`}>
+                搜索或新增仓库类型
+              </label>
+              <input
+                ref={repositoryTypeSearchInputRef}
+                id={`github-repository-type-search-${repository.id}`}
+                type="search"
+                role="searchbox"
+                autoComplete="off"
+                value={repositoryTypeSearchQuery}
+                disabled={isRepositoryTypeSubmitting}
+                aria-invalid={Boolean(repositoryTypeError)}
+                aria-describedby={repositoryTypeError
+                  ? `github-repository-type-error-${repository.id}`
+                  : undefined}
+                onChange={(event) => {
+                  setRepositoryTypeSearchQuery(event.currentTarget.value)
+                  setRepositoryTypeError(null)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    closeRepositoryTypeSearch()
+                  }
+                }}
+                placeholder="搜索或新增"
+                className="h-6 w-full appearance-none rounded-md bg-transparent pl-2 pr-6 text-[12px] font-medium text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)] transition-[background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus:bg-[var(--panel)] disabled:cursor-wait disabled:opacity-55"
+              />
+              {canCreateRepositoryType ? (
+                <button
+                  type="submit"
+                  aria-label={`新增仓库类型 ${repositoryTypeSearchQuery.trim()}`}
+                  title="新增仓库类型"
+                  disabled={isRepositoryTypePending || isRepositoryTypeSubmitting}
+                  className="absolute right-0 top-0 inline-flex size-6 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color,transform] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 disabled:cursor-wait disabled:opacity-55"
+                >
+                  {isRepositoryTypeSubmitting
+                    ? <RefreshCw className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                    : <Plus className="size-3.5" aria-hidden="true" />}
+                </button>
+              ) : (
+                <span className="pointer-events-none absolute right-0 top-0 inline-flex size-6 items-center justify-center text-[var(--muted)]">
+                  <Search className="size-3.5" aria-hidden="true" />
+                </span>
+              )}
+            </form>
+            {repositoryTypeError ? (
+              <span
+                id={`github-repository-type-error-${repository.id}`}
+                role="alert"
+                className="px-2 pt-1 text-[11px] text-red-700"
+              >
+                {repositoryTypeError}
+              </span>
+            ) : null}
           </div>
         ) : (
           <button
@@ -1152,120 +1194,6 @@ function RepositoryStarMetric({
       >
         {value === undefined ? '--' : displayValue}
       </span>
-    </div>
-  )
-}
-
-function RepositoryTypeCreator({
-  disabled,
-  onCreate,
-  repository,
-}: {
-  disabled: boolean
-  onCreate: (repository: GithubRepository, name: string) => Promise<void>
-  repository: GithubRepository
-}) {
-  const [isEditing, setIsEditing] = useState(false)
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [name, setName] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const inputRef = useRef<HTMLInputElement | null>(null)
-
-  useEffect(() => {
-    if (isEditing) {
-      inputRef.current?.focus()
-    }
-  }, [isEditing])
-
-  const close = () => {
-    setIsEditing(false)
-    setName('')
-    setError(null)
-  }
-
-  const submit = async () => {
-    if (disabled || isSubmitting) {
-      return
-    }
-    setIsSubmitting(true)
-    setError(null)
-    try {
-      await onCreate(repository, name)
-      close()
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : '仓库类型添加失败')
-    } finally {
-      setIsSubmitting(false)
-    }
-  }
-
-  if (!isEditing) {
-    return (
-      <button
-        type="button"
-        aria-label="新增仓库类型"
-        title="新增仓库类型"
-        disabled={disabled}
-        onClick={() => setIsEditing(true)}
-        className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-[color,transform] hover:text-[var(--text-strong)] active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 disabled:cursor-wait disabled:opacity-55"
-      >
-        <Plus className="size-3.5" aria-hidden="true" />
-      </button>
-    )
-  }
-
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <form
-        className={clsx(
-          'flex h-7 items-center rounded-md border bg-[var(--surface)]',
-          error ? 'border-red-300' : 'border-black/10 focus-within:border-[var(--accent)]/45',
-        )}
-        onSubmit={(event) => {
-          event.preventDefault()
-          void submit()
-        }}
-      >
-        <label className="sr-only" htmlFor={`github-repository-type-${repository.id}`}>仓库类型名称</label>
-        <input
-          ref={inputRef}
-          id={`github-repository-type-${repository.id}`}
-          value={name}
-          disabled={isSubmitting}
-          aria-invalid={Boolean(error)}
-          onChange={(event) => setName(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              close()
-            }
-          }}
-          placeholder="类型名称"
-          className="h-full w-28 min-w-0 bg-transparent px-2 text-[11px] text-[var(--text-strong)] outline-none placeholder:text-[var(--muted)]"
-        />
-        <button
-          type="submit"
-          aria-label="确认新增仓库类型"
-          title="确认新增"
-          disabled={isSubmitting}
-          className="inline-flex size-7 items-center justify-center text-[var(--muted)] transition-colors hover:text-[var(--text-strong)] disabled:opacity-50"
-        >
-          {isSubmitting
-            ? <RefreshCw className="size-3 animate-spin motion-reduce:animate-none" />
-            : <Check className="size-3" />}
-        </button>
-        <button
-          type="button"
-          aria-label="取消新增仓库类型"
-          title="取消"
-          disabled={isSubmitting}
-          onClick={close}
-          className="inline-flex size-7 items-center justify-center text-[var(--muted)] transition-colors hover:text-[var(--text-strong)] disabled:opacity-50"
-        >
-          <X className="size-3" />
-        </button>
-      </form>
-      {error ? <span role="alert" className="text-[11px] text-red-700">{error}</span> : null}
     </div>
   )
 }

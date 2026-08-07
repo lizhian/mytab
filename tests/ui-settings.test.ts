@@ -40,6 +40,12 @@ test('UI settings persist the last active content and keep old settings compatib
     await saveUiSettings({ ...savedSettings, activeContent: 'settings' })
     assert.equal((await loadUiSettings()).activeContent, 'settings')
 
+    values.set('mytab.uiSettings.v1', JSON.stringify({
+      ...savedSettings,
+      activeContent: 'gmail',
+    }))
+    assert.equal((await loadUiSettings()).activeContent, 'workspace')
+
     await saveUiSettings({
       ...savedSettings,
       activeContent: 'gitlab',
