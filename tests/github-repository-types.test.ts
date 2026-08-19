@@ -11,8 +11,10 @@ import {
   mergeGithubRepositoryTypeStates,
   normalizeGithubRepositoryTypeName,
   parseGithubRepositoryTypeState,
+  prepareGithubRepositoryTypeImport,
   setGithubRepositoryTypeAssignment,
   setGithubRepositoryTypeEmojiEnabled,
+  summarizeGithubRepositoryTypes,
 } from '../src/lib/github-repository-types.ts'
 import {
   FALLBACK_EMOJIS,
@@ -185,4 +187,43 @@ test('repository assignments survive a rename because they are keyed by reposito
   state = setGithubRepositoryTypeAssignment(state, 'Viewer', repository('stable-id', 'owner/old'), 'react', true, at(2))
   assert.deepEqual(getSelectedGithubRepositoryTypeKeys(state, 'viewer', 'stable-id'), ['react'])
   assert.deepEqual(getSelectedGithubRepositoryTypeKeys(state, 'viewer', 'missing-id'), [])
+})
+
+test('import refreshes conflict timestamps and overrides matching data while keeping unique data', () => {
+  let current = addGithubRepositoryType(emptyGithubRepositoryTypeState(), 'React', at(4))
+  current = addGithubRepositoryType(current, 'Local', at(5))
+  current = setGithubRepositoryTypeAssignment(current, 'Viewer', repository('same'), 'local', true, at(6))
+
+  let imported = addGithubRepositoryType(emptyGithubRepositoryTypeState(), 'React', at(1))
+  imported = addGithubRepositoryType(imported, 'Tools', at(2))
+  imported = setGithubRepositoryTypeAssignment(imported, 'Viewer', repository('same'), 'react', true, at(2))
+  imported = setGithubRepositoryTypeEmojiEnabled(imported, true, at(3))
+
+  const importTime = at(10)
+  const prepared = prepareGithubRepositoryTypeImport(imported, importTime)
+  assert.equal(prepared.updatedAt, importTime.toISOString())
+  assert.equal(prepared.emojiEnabled.updatedAt, importTime.toISOString())
+  assert.ok(Object.values(prepared.types).every((type) => type.updatedAt === importTime.toISOString()))
+  assert.ok(Object.values(prepared.accounts.viewer.repositories)
+    .every((item) => item.updatedAt === importTime.toISOString()))
+
+  const merged = mergeGithubRepositoryTypeStates(current, prepared)
+  assert.deepEqual(getActiveGithubRepositoryTypes(merged).map((type) => type.key), ['local', 'react', 'tools'])
+  assert.deepEqual(getSelectedGithubRepositoryTypeKeys(merged, 'viewer', 'same'), ['react'])
+  assert.equal(merged.emojiEnabled.value, true)
+})
+
+test('repository type summary counts active types, accounts, assigned repositories, and assignments', () => {
+  let state = addGithubRepositoryType(emptyGithubRepositoryTypeState(), 'React', at(1))
+  state = addGithubRepositoryType(state, 'Tools', at(2))
+  state = setGithubRepositoryTypeAssignment(state, 'Viewer', repository('one'), 'react', true, at(3))
+  state = setGithubRepositoryTypeAssignment(state, 'Viewer', repository('one'), 'tools', true, at(4))
+  state = setGithubRepositoryTypeAssignment(state, 'Other', repository('two'), 'react', true, at(5))
+
+  assert.deepEqual(summarizeGithubRepositoryTypes(state), {
+    activeTypeCount: 2,
+    accountCount: 2,
+    repositoryCount: 2,
+    assignmentCount: 3,
+  })
 })

@@ -16,7 +16,8 @@ Mytab 是一个 Chromium 浏览器新标签页扩展，用来收纳、分组和�
 ### GitHub 与 GitLab
 
 - 查看 GitHub 关注仓库和自有仓库，支持搜索、排序、Star 趋势以及 Fork 同步状态。
-- 使用 GitHub Lists 为仓库分类，可在 Mytab 内创建和调整仓库类型。
+- 在 Mytab 内自行维护不限数量的仓库类型，并可手动将关联最多的 32 个类型单向镜像到 GitHub Lists。
+- 仓库类型支持完整 JSON 导入导出；导入会覆盖同名数据并保留本地独有数据。
 - 添加多个 GitLab 实例，集中查看、搜索和排序可访问项目。
 - GitHub 和 GitLab 数据使用 Personal Access Token 读取，并缓存在浏览器本地。
 
@@ -24,8 +25,8 @@ Mytab 是一个 Chromium 浏览器新标签页扩展，用来收纳、分组和�
 
 - 以浏览器收藏夹中的 `mytab` 目录作为工作台数据源。
 - 支持完整工作台的 JSON 导入和导出。
-- 可选配置 S3 兼容对象存储，手动或自动同步工作台快照与 GitHub Star 历史。
-- S3 支持“本地覆盖远端”、“远端覆盖本地”和独立备份，历史备份保留 30 天。
+- 可选配置 S3 兼容对象存储，手动或自动同步工作台快照、GitHub Star 历史与仓库类型。
+- S3 支持“本地覆盖远端”、“远端覆盖本地”、工作台备份和独立仓库类型备份，历史备份保留 30 天。
 
 ## 安装
 
@@ -58,7 +59,7 @@ npm run preview   # 预览构建结果
 ## 技术栈
 
 - React 19 + TypeScript
-- Vite 8 + Tailwind CSS 4
+- Vite 8 + Tailwind CSS 4 + daisyUI 5
 - dnd kit
 - Chrome Extensions Manifest V3
 

@@ -6,6 +6,7 @@ import {
   type GithubStarHistory,
 } from './github-star-history.ts'
 import {
+  mergeGithubRepositoryTypeStates,
   parseGithubRepositoryTypeState,
   type GithubRepositoryTypeState,
 } from './github-repository-types.ts'
@@ -20,6 +21,7 @@ const S3_SYNC_SETTINGS_KEY = 'mytab.s3Sync.v1'
 const SYNC_OBJECT_KEY = 'sync/workspace.json'
 const GITHUB_STAR_HISTORY_OBJECT_KEY = 'sync/github-star-history.json'
 const GITHUB_REPOSITORY_TYPES_OBJECT_KEY = 'sync/github-repository-types.json'
+const GITHUB_REPOSITORY_TYPES_BACKUP_PREFIX = 'backup/github-repository-types'
 const BACKUP_RETENTION_DAYS = 30
 const STAR_HISTORY_SYNC_MAX_ATTEMPTS = 3
 
@@ -154,6 +156,18 @@ export async function uploadBackupOnly(config: S3SyncConfig, workspace: Workspac
   return backup
 }
 
+export async function uploadGithubRepositoryTypeBackup(
+  config: S3SyncConfig,
+  state: GithubRepositoryTypeState,
+  now = new Date(),
+) {
+  assertCompleteS3Config(config)
+  const objectKey = buildGithubRepositoryTypeBackupObjectKey(config.prefix, now)
+  await putObject(config, objectKey, `${JSON.stringify(state, null, 2)}\n`, 'application/json')
+  await cleanupExpiredBackups(config, now)
+  return objectKey
+}
+
 export async function syncGithubStarHistory(
   config: S3SyncConfig,
   localHistory: GithubStarHistory,
@@ -198,24 +212,43 @@ export async function syncGithubStarHistory(
   throw new Error('Star 趋势数据同步冲突，请稍后重试')
 }
 
-export async function fetchLegacyGithubRepositoryTypes(
+export async function syncGithubRepositoryTypes(
   config: S3SyncConfig,
-): Promise<GithubRepositoryTypeState | null> {
+  localState: GithubRepositoryTypeState,
+) {
   assertCompleteS3Config(config)
-  return (await fetchRemoteGithubRepositoryTypes(config))?.state ?? null
-}
+  let candidate = localState
 
-export async function deleteLegacyGithubRepositoryTypes(config: S3SyncConfig) {
-  assertCompleteS3Config(config)
-  const response = await signedFetch(
-    config,
-    'DELETE',
-    buildObjectKey(config.prefix, GITHUB_REPOSITORY_TYPES_OBJECT_KEY),
-  )
-  if (response.status === 404) {
-    return
+  for (let attempt = 0; attempt < STAR_HISTORY_SYNC_MAX_ATTEMPTS; attempt += 1) {
+    const remote = await fetchRemoteGithubRepositoryTypes(config)
+    const merged = remote
+      ? mergeGithubRepositoryTypeStates(remote.state, candidate)
+      : candidate
+
+    if (remote && !remote.needsMigration && JSON.stringify(remote.state) === JSON.stringify(merged)) {
+      return merged
+    }
+
+    const response = await signedFetch(
+      config,
+      'PUT',
+      buildObjectKey(config.prefix, GITHUB_REPOSITORY_TYPES_OBJECT_KEY),
+      `${JSON.stringify(merged, null, 2)}\n`,
+      'application/json',
+      undefined,
+      remote ? { 'if-match': remote.etag } : { 'if-none-match': '*' },
+    )
+
+    if (response.status === 412) {
+      candidate = merged
+      continue
+    }
+
+    await assertOk(response, '写入仓库类型数据失败')
+    return merged
   }
-  await assertOk(response, '删除旧仓库类型数据失败')
+
+  throw new Error('仓库类型数据同步冲突，请稍后重试')
 }
 
 export function isCompleteS3Config(config: S3SyncConfig) {
@@ -343,12 +376,18 @@ async function fetchRemoteGithubRepositoryTypes(config: S3SyncConfig) {
   }
 
   await assertOk(response, '读取仓库类型数据失败')
+  const etag = response.headers.get('etag')
+  if (!etag) {
+    throw new Error('读取仓库类型数据失败：S3 未返回 ETag')
+  }
   const input = await response.json().catch(() => {
     throw new Error('远端仓库类型数据格式无效')
   })
 
   return {
+    etag,
     state: parseGithubRepositoryTypeState(input),
+    needsMigration: isRecord(input) && input.schemaVersion !== 2,
   }
 }
 
@@ -475,8 +514,17 @@ function buildBackupObjectKey(prefix: string, backup: WorkspaceBackup) {
   return buildObjectKey(prefix, `backup/${day}/${hour}/mytab-backup-${day}-${formatTimePart(date)}-${formatBackupStats(backup)}.json`)
 }
 
+function buildGithubRepositoryTypeBackupObjectKey(prefix: string, date: Date) {
+  const day = formatDatePart(date)
+  const hour = pad(date.getHours())
+  return buildObjectKey(
+    prefix,
+    `${GITHUB_REPOSITORY_TYPES_BACKUP_PREFIX}/${day}/${hour}/mytab-github-repository-types-${day}-${formatTimePart(date)}.json`,
+  )
+}
+
 function parseBackupObjectTimestamp(objectKey: string) {
-  const match = /^backup\/(\d{8})\/(\d{2})\/mytab-backup-\d{8}-(\d{6})(?:-\d+s\d+g\d+t)?\.json$/.exec(objectKey)
+  const match = /^(?:backup|backup\/github-repository-types)\/(\d{8})\/(\d{2})\/(?:mytab-backup|mytab-github-repository-types)-\d{8}-(\d{6})(?:-\d+s\d+g\d+t)?\.json$/.exec(objectKey)
   if (!match) {
     return null
   }

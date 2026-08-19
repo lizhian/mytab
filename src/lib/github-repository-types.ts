@@ -29,6 +29,13 @@ export type GithubRepositoryTypeState = {
   }>
 }
 
+export type GithubRepositoryTypeSummary = {
+  activeTypeCount: number
+  accountCount: number
+  repositoryCount: number
+  assignmentCount: number
+}
+
 export function emptyGithubRepositoryTypeState(): GithubRepositoryTypeState {
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -198,6 +205,43 @@ export function countGithubRepositoryTypeAssignments(state: GithubRepositoryType
     ).length,
     0,
   )
+}
+
+export function prepareGithubRepositoryTypeImport(input: unknown, now = new Date()) {
+  const state = parseGithubRepositoryTypeState(input)
+  const timestamp = now.toISOString()
+  state.updatedAt = timestamp
+  state.emojiEnabled.updatedAt = timestamp
+  Object.values(state.types).forEach((type) => {
+    type.updatedAt = timestamp
+  })
+  Object.values(state.accounts).forEach((account) => {
+    Object.values(account.repositories).forEach((repository) => {
+      repository.updatedAt = timestamp
+    })
+  })
+  return orderedState(state)
+}
+
+export function summarizeGithubRepositoryTypes(
+  state: GithubRepositoryTypeState,
+): GithubRepositoryTypeSummary {
+  let repositoryCount = 0
+  let assignmentCount = 0
+  Object.values(state.accounts).forEach((account) => {
+    Object.values(account.repositories).forEach((repository) => {
+      if (repository.assignments.length > 0) {
+        repositoryCount += 1
+        assignmentCount += repository.assignments.length
+      }
+    })
+  })
+  return {
+    activeTypeCount: getActiveGithubRepositoryTypes(state).length,
+    accountCount: Object.keys(state.accounts).length,
+    repositoryCount,
+    assignmentCount,
+  }
 }
 
 export function mergeGithubRepositoryTypeStates(

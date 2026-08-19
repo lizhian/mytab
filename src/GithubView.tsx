@@ -28,12 +28,7 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { SwitchIndicator } from './SwitchIndicator'
-import {
-  normalizeGithubUserListName,
-  type GithubRepository,
-  type GithubRepositoryData,
-  type GithubSettings,
-} from './lib/github'
+import type { GithubRepository, GithubRepositoryData, GithubSettings } from './lib/github'
 import {
   calculateDailyStarIncrements,
   calculateThirtyDayStarChange,
@@ -45,8 +40,9 @@ import {
 import {
   getActiveGithubRepositoryTypes,
   getSelectedGithubRepositoryTypeKeys,
-  type GithubUserListSnapshot,
-} from './lib/github-user-lists'
+  normalizeGithubRepositoryTypeName,
+  type GithubRepositoryTypeState,
+} from './lib/github-repository-types'
 import { fallbackEmojiForKey, repositoryTypeToneForKey } from './lib/visual-identity'
 import type { GithubStarredSort } from './lib/persistence'
 
@@ -92,7 +88,6 @@ const REPOSITORY_DETAILS_ANIMATION_MS = 300
 
 export function GithubRepositoryView({
   data,
-  emojiEnabled,
   error,
   history,
   isLoading,
@@ -100,12 +95,10 @@ export function GithubRepositoryView({
   onRepositoryTypeChange,
   onRefresh,
   onStarredSortChange,
-  pendingRepositoryTypeIds,
   repositoryTypes,
   starredSort,
 }: {
   data: GithubRepositoryData | null
-  emojiEnabled: boolean
   error: string | null
   history: GithubStarHistory
   isLoading: boolean
@@ -113,8 +106,7 @@ export function GithubRepositoryView({
   onRepositoryTypeChange: (repository: GithubRepository, typeKey: string, selected: boolean) => void
   onRefresh: () => void
   onStarredSortChange: (sort: GithubStarredSort) => void
-  pendingRepositoryTypeIds: ReadonlySet<string>
-  repositoryTypes: GithubUserListSnapshot
+  repositoryTypes: GithubRepositoryTypeState
   starredSort: GithubStarredSort
 }) {
   const [activeTab, setActiveTab] = useState<GithubTab>('starred')
@@ -132,20 +124,22 @@ export function GithubRepositoryView({
     ]),
   ), [data, history])
   const repositoryTypeSearchTextById = useMemo(() => {
-    const repositories = repositoryTypes.repositoryListIds
+    const login = data?.login.trim().toLowerCase() ?? ''
+    const repositories = repositoryTypes.accounts[login]?.repositories ?? {}
     const activeTypeNames = new Map(
-      Object.values(repositoryTypes.lists)
-        .map((type) => [type.id, type.name.toLocaleLowerCase()]),
+      Object.entries(repositoryTypes.types)
+        .filter(([, type]) => !type.deleted)
+        .map(([typeKey, type]) => [typeKey, type.name.toLocaleLowerCase()]),
     )
 
-    return new Map(Object.entries(repositories).map(([repositoryId, assignments]) => [
+    return new Map(Object.entries(repositories).map(([repositoryId, repository]) => [
       repositoryId,
-      assignments
+      repository.assignments
         .map((typeKey) => activeTypeNames.get(typeKey) ?? '')
         .filter(Boolean)
         .join(' '),
     ]))
-  }, [repositoryTypes])
+  }, [data?.login, repositoryTypes])
 
   const repositories = useMemo(() => {
     if (!data) {
@@ -343,7 +337,6 @@ export function GithubRepositoryView({
           </div>
         ) : activeTab === 'starred' ? (
           <StarredRepositoryTable
-            emojiEnabled={emojiEnabled}
             history={history}
             expandedRepositoryIds={expandedRepositoryIds}
             renderedRepositoryDetailIds={renderedRepositoryDetailIds}
@@ -351,7 +344,6 @@ export function GithubRepositoryView({
             onAddRepositoryType={onAddRepositoryType}
             onRepositoryDetailsExited={handleRepositoryDetailsExited}
             onRepositoryTypeChange={onRepositoryTypeChange}
-            pendingRepositoryTypeIds={pendingRepositoryTypeIds}
             onToggleRepository={(repositoryId) => {
               if (!expandedRepositoryIds.has(repositoryId)) {
                 setRenderedRepositoryDetailIds((current) => new Set(current).add(repositoryId))
@@ -429,7 +421,6 @@ function GithubTabButton({
 }
 
 function StarredRepositoryTable({
-  emojiEnabled,
   expandedRepositoryIds,
   history,
   login,
@@ -437,7 +428,6 @@ function StarredRepositoryTable({
   onRepositoryDetailsExited,
   now,
   onRepositoryTypeChange,
-  pendingRepositoryTypeIds,
   onSort,
   onToggleRepository,
   repositories,
@@ -446,7 +436,6 @@ function StarredRepositoryTable({
   sort,
   trendChanges,
 }: {
-  emojiEnabled: boolean
   expandedRepositoryIds: ReadonlySet<string>
   history: GithubStarHistory
   login: string
@@ -454,12 +443,11 @@ function StarredRepositoryTable({
   onRepositoryDetailsExited: (repositoryId: string) => void
   now: number
   onRepositoryTypeChange: (repository: GithubRepository, typeKey: string, selected: boolean) => void
-  pendingRepositoryTypeIds: ReadonlySet<string>
   onSort: (field: StarredSortField) => void
   onToggleRepository: (repositoryId: string) => void
   repositories: GithubRepository[]
   renderedRepositoryDetailIds: ReadonlySet<string>
-  repositoryTypes: GithubUserListSnapshot
+  repositoryTypes: GithubRepositoryTypeState
   sort: GithubStarredSort
   trendChanges: Map<string, number | undefined>
 }) {
@@ -518,7 +506,7 @@ function StarredRepositoryTable({
                         className="flex min-h-7 min-w-8 flex-1 items-center justify-end gap-1.5 rounded-md text-[var(--muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
                       >
                         <RepositoryTypeSummary
-                          emojiEnabled={emojiEnabled}
+                          emojiEnabled={repositoryTypes.emojiEnabled.value}
                           types={selectedTypes}
                         />
                         <ChevronDown
@@ -563,7 +551,7 @@ function StarredRepositoryTable({
                 {renderedRepositoryDetailIds.has(repository.id) ? (
                   <LazyRepositoryDetailsRow
                     detailsId={detailsId}
-                    emojiEnabled={emojiEnabled}
+                    emojiEnabled={repositoryTypes.emojiEnabled.value}
                     isExpanded={isExpanded}
                     repository={repository}
                     repositoryTypes={activeRepositoryTypes}
@@ -572,7 +560,6 @@ function StarredRepositoryTable({
                     onAddRepositoryType={onAddRepositoryType}
                     onExited={onRepositoryDetailsExited}
                     onRepositoryTypeChange={onRepositoryTypeChange}
-                    isRepositoryTypePending={pendingRepositoryTypeIds.has(repository.id)}
                   />
                 ) : null}
               </Fragment>
@@ -588,7 +575,6 @@ function LazyRepositoryDetailsRow({
   detailsId,
   emojiEnabled,
   isExpanded,
-  isRepositoryTypePending,
   onAddRepositoryType,
   onExited,
   onRepositoryTypeChange,
@@ -600,7 +586,6 @@ function LazyRepositoryDetailsRow({
   detailsId: string
   emojiEnabled: boolean
   isExpanded: boolean
-  isRepositoryTypePending: boolean
   onAddRepositoryType: (repository: GithubRepository, name: string) => Promise<void>
   onExited: (repositoryId: string) => void
   onRepositoryTypeChange: (repository: GithubRepository, typeKey: string, selected: boolean) => void
@@ -656,7 +641,6 @@ function LazyRepositoryDetailsRow({
           <div className="min-h-0 overflow-hidden">
             <ExpandedRepositoryDetails
               emojiEnabled={emojiEnabled}
-              isRepositoryTypePending={isRepositoryTypePending}
               repository={repository}
               repositoryTypes={repositoryTypes}
               samples={samples}
@@ -802,11 +786,10 @@ function RepositoryTypeChip({
   onClick?: () => void
   type: ActiveRepositoryType
 }) {
-  const visualKey = normalizeGithubUserListName(type.name)
-  const tone = repositoryTypeToneForKey(visualKey)
+  const tone = repositoryTypeToneForKey(type.key)
   const content = (
     <>
-      {emojiEnabled ? <span aria-hidden="true">{fallbackEmojiForKey(visualKey)}</span> : null}
+      {emojiEnabled ? <span aria-hidden="true">{fallbackEmojiForKey(type.key)}</span> : null}
       <span className="truncate">{type.name}</span>
     </>
   )
@@ -976,7 +959,6 @@ function interpolateMetricColor(progress: number) {
 
 function ExpandedRepositoryDetails({
   emojiEnabled,
-  isRepositoryTypePending,
   onAddRepositoryType,
   onRepositoryTypeChange,
   repository,
@@ -985,7 +967,6 @@ function ExpandedRepositoryDetails({
   selectedTypeKeys,
 }: {
   emojiEnabled: boolean
-  isRepositoryTypePending: boolean
   onAddRepositoryType: (repository: GithubRepository, name: string) => Promise<void>
   onRepositoryTypeChange: (repository: GithubRepository, typeKey: string, selected: boolean) => void
   repository: GithubRepository
@@ -1010,10 +991,10 @@ function ExpandedRepositoryDetails({
       sensitivity: 'base',
     })
   })
-  const normalizedRepositoryTypeSearchQuery = normalizeGithubUserListName(repositoryTypeSearchQuery)
+  const normalizedRepositoryTypeSearchQuery = normalizeGithubRepositoryTypeName(repositoryTypeSearchQuery)
   const visibleRepositoryTypes = normalizedRepositoryTypeSearchQuery
     ? orderedRepositoryTypes.filter((type) => (
-        normalizeGithubUserListName(type.name).includes(normalizedRepositoryTypeSearchQuery)
+        normalizeGithubRepositoryTypeName(type.name).includes(normalizedRepositoryTypeSearchQuery)
       ))
     : orderedRepositoryTypes
   const canCreateRepositoryType = Boolean(normalizedRepositoryTypeSearchQuery)
@@ -1032,7 +1013,7 @@ function ExpandedRepositoryDetails({
   }
 
   const createRepositoryType = async () => {
-    if (!canCreateRepositoryType || isRepositoryTypePending || isRepositoryTypeSubmitting) {
+    if (!canCreateRepositoryType || isRepositoryTypeSubmitting) {
       return
     }
     setIsRepositoryTypeSubmitting(true)
@@ -1073,7 +1054,6 @@ function ExpandedRepositoryDetails({
                 key={type.key}
                 asButton
                 emojiEnabled={emojiEnabled}
-                disabled={isRepositoryTypePending}
                 isSelected={isSelected}
                 type={type}
                 onClick={() => onRepositoryTypeChange(repository, type.key, !isSelected)}
@@ -1123,7 +1103,7 @@ function ExpandedRepositoryDetails({
                   type="submit"
                   aria-label={`新增仓库类型 ${repositoryTypeSearchQuery.trim()}`}
                   title="新增仓库类型"
-                  disabled={isRepositoryTypePending || isRepositoryTypeSubmitting}
+                  disabled={isRepositoryTypeSubmitting}
                   className="absolute right-0 top-0 inline-flex size-6 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color,transform] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)] active:scale-[0.95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 disabled:cursor-wait disabled:opacity-55"
                 >
                   {isRepositoryTypeSubmitting
@@ -1459,7 +1439,6 @@ function CommitTime({ date, now }: { date?: string; now: number }) {
 }
 
 export function GithubSettingsPanel({
-  emojiEnabled,
   onAddRepositoryType,
   onCancel,
   onDeleteRepositoryType,
@@ -1469,14 +1448,13 @@ export function GithubSettingsPanel({
   repositoryTypes,
   settings,
 }: {
-  emojiEnabled: boolean
   onAddRepositoryType: (name: string) => Promise<void>
   onCancel?: () => void
   onDeleteRepositoryType: (typeKey: string) => void
   onEmojiEnabledChange: (enabled: boolean) => Promise<void>
   onRemove: () => Promise<void>
   onSave: (token: string) => Promise<void>
-  repositoryTypes: GithubUserListSnapshot
+  repositoryTypes: GithubRepositoryTypeState
   settings: GithubSettings
 }) {
   const [token, setToken] = useState(settings.token)
@@ -1602,12 +1580,12 @@ export function GithubSettingsPanel({
           <button
             type="button"
             role="switch"
-            aria-checked={emojiEnabled}
+            aria-checked={repositoryTypes.emojiEnabled.value}
             disabled={isTypeSubmitting}
             onClick={() => {
               setIsTypeSubmitting(true)
               setTypeError(null)
-              onEmojiEnabledChange(!emojiEnabled)
+              onEmojiEnabledChange(!repositoryTypes.emojiEnabled.value)
                 .catch((changeError: unknown) => setTypeError(changeError instanceof Error ? changeError.message : '设置保存失败'))
                 .finally(() => setIsTypeSubmitting(false))
             }}
@@ -1615,7 +1593,7 @@ export function GithubSettingsPanel({
           >
             <Smile className="size-3.5" />
             <span>关联 emoji</span>
-            <SwitchIndicator checked={emojiEnabled} />
+            <SwitchIndicator checked={repositoryTypes.emojiEnabled.value} />
           </button>
         </div>
 
@@ -1659,7 +1637,7 @@ export function GithubSettingsPanel({
         {activeRepositoryTypes.length > 0 ? (
           <div className="mt-2 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto py-0.5">
             {activeRepositoryTypes.map((type) => {
-              const tone = repositoryTypeToneForKey(normalizeGithubUserListName(type.name))
+              const tone = repositoryTypeToneForKey(type.key)
               return (
                 <div
                   key={type.key}
@@ -1667,7 +1645,7 @@ export function GithubSettingsPanel({
                   className="inline-flex h-6 items-center rounded-md"
                 >
                   <RepositoryTypeChip
-                    emojiEnabled={emojiEnabled}
+                    emojiEnabled={repositoryTypes.emojiEnabled.value}
                     type={type}
                   />
                   <button
