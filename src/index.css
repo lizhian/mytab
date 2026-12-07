@@ -60,6 +60,15 @@ a {
   text-decoration: none;
 }
 
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 ::selection {
   background: color-mix(in oklab, var(--accent) 18%, white);
 }

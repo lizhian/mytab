@@ -14,7 +14,7 @@ const CLICK_STATS_KEY = 'mytab.clickStats.v1'
 const SYNC_ROOT_TITLE = 'mytab'
 
 export type UiSettings = {
-  activeContent: 'workspace' | 'github' | 'gitlab' | 'settings'
+  activeContent: 'workspace' | 'github' | 'gitlab' | 'email' | 'settings'
   activeGitlabConfigId?: string
   fallbackEmoji: boolean
   frequentSort: boolean
@@ -123,6 +123,7 @@ export async function loadUiSettings(): Promise<UiSettings> {
         isRecord(stored) && (
           stored.activeContent === 'github'
           || stored.activeContent === 'gitlab'
+          || stored.activeContent === 'email'
           || stored.activeContent === 'settings'
         )
           ? stored.activeContent

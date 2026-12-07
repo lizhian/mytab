@@ -37,6 +37,7 @@ import {
   GripVertical,
   ListFilter,
   ListTree,
+  Mail,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -54,9 +55,28 @@ import {
   Search,
 } from 'lucide-react'
 import { createContext, forwardRef, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { EmailInboxView, EmailSettingsPanel } from './EmailView'
 import { GithubRepositoryView, GithubSettingsPanel } from './GithubView'
 import { GitlabProjectView, GitlabSettingsPanel } from './GitlabView'
 import { SwitchIndicator } from './SwitchIndicator'
+import {
+  clearEmailSettings,
+  defaultEmailSettings,
+  fetchInboxEmails,
+  isEmailConfigured,
+  loadEmailSettings,
+  markEmailAsRead,
+  markInboxEmailRead,
+  reconcileInboxEmailsAfterRefresh,
+  requestEmailHostPermission,
+  resolveEmailSettingsDraft,
+  saveEmailSettings,
+  shouldResyncInboxAfterMarkRead,
+  validateEmailConfig,
+  type EmailSettings,
+  type EmailSettingsDraft,
+  type InboxEmailsData,
+} from './lib/email'
 import {
   clearGithubSettings,
   clearGithubRepositoryCache,
@@ -317,6 +337,11 @@ function App() {
   const [gitlabDataByConfigId, setGitlabDataByConfigId] = useState<Record<string, GitlabProjectData>>({})
   const [gitlabErrorsByConfigId, setGitlabErrorsByConfigId] = useState<Record<string, string>>({})
   const [loadingGitlabConfigIds, setLoadingGitlabConfigIds] = useState<Set<string>>(() => new Set())
+  const [emailSettings, setEmailSettings] = useState<EmailSettings>(defaultEmailSettings)
+  const [emailData, setEmailData] = useState<InboxEmailsData | null>(null)
+  const [emailError, setEmailError] = useState<string | null>(null)
+  const [isEmailLoading, setIsEmailLoading] = useState(false)
+  const [isEmailSettingsBusy, setIsEmailSettingsBusy] = useState(false)
   const [uiSettings, setUiSettings] = useState<UiSettings>(defaultUiSettings)
   const [s3Operation, setS3Operation] = useState<'backup' | 'github-types-backup' | 'pull' | 'push' | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
@@ -340,6 +365,15 @@ function App() {
   const gitlabRefreshStartedRef = useRef(new Set<string>())
   const gitlabRefreshPromisesRef = useRef(new Map<string, Promise<void>>())
   const gitlabRequestVersionsRef = useRef(new Map<string, number>())
+  const emailSettingsRef = useRef<EmailSettings>(defaultEmailSettings())
+  const emailDataRef = useRef<InboxEmailsData | null>(null)
+  const emailRequestIdRef = useRef(0)
+  const emailRefreshPromiseRef = useRef<Promise<void> | null>(null)
+  const emailRefreshAbortRef = useRef<AbortController | null>(null)
+  const emailMarkReadPromisesRef = useRef(new Map<string, Promise<void>>())
+  const emailReadMutationSeqRef = useRef(0)
+  const emailReadSeqByMessageIdRef = useRef(new Map<string, number>())
+  const emailSettingsOpIdRef = useRef(0)
   const backupFileInputRef = useRef<HTMLInputElement | null>(null)
   const githubRepositoryTypeFileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -546,6 +580,195 @@ function App() {
       return nextSettings
     })
   }, [showToast])
+
+  const loadInboxEmailData = useCallback((settings: EmailSettings, options?: { force?: boolean }) => {
+    if (!isEmailConfigured(settings)) {
+      return Promise.resolve()
+    }
+    if (options?.force) {
+      emailRefreshAbortRef.current?.abort()
+      emailRefreshAbortRef.current = null
+      emailRefreshPromiseRef.current = null
+    } else if (emailRefreshPromiseRef.current) {
+      return emailRefreshPromiseRef.current
+    }
+
+    const requestId = ++emailRequestIdRef.current
+    const refreshStartSeq = emailReadMutationSeqRef.current
+    const controller = new AbortController()
+    emailRefreshAbortRef.current = controller
+    setIsEmailLoading(true)
+    setEmailError(null)
+    const promise = (async () => {
+      try {
+        const data = await fetchInboxEmails(settings, controller.signal)
+        if (emailRequestIdRef.current !== requestId || controller.signal.aborted) {
+          return
+        }
+        const reconciled = reconcileInboxEmailsAfterRefresh(
+          data,
+          emailReadSeqByMessageIdRef.current,
+          refreshStartSeq,
+        )
+        emailDataRef.current = reconciled
+        setEmailData(reconciled)
+      } catch (error) {
+        if (emailRequestIdRef.current !== requestId || controller.signal.aborted) {
+          return
+        }
+        setEmailError(error instanceof Error ? error.message : '邮件加载失败')
+      } finally {
+        if (emailRequestIdRef.current === requestId) {
+          setIsEmailLoading(false)
+        }
+      }
+    })().finally(() => {
+      if (emailRefreshPromiseRef.current === promise) {
+        emailRefreshPromiseRef.current = null
+      }
+      if (emailRefreshAbortRef.current === controller) {
+        emailRefreshAbortRef.current = null
+      }
+    })
+    emailRefreshPromiseRef.current = promise
+    return promise
+  }, [])
+
+  const handleSaveEmailSettings = useCallback(async (draft: EmailSettingsDraft) => {
+    const resolved = resolveEmailSettingsDraft(draft, emailSettingsRef.current)
+    const opId = ++emailSettingsOpIdRef.current
+    setIsEmailSettingsBusy(true)
+
+    try {
+      const granted = await requestEmailHostPermission(resolved.baseUrl)
+      if (!granted) {
+        throw new Error('未授予 Email API 访问权限')
+      }
+      await validateEmailConfig(resolved.baseUrl, resolved.apiKey)
+      if (emailSettingsOpIdRef.current !== opId) {
+        return
+      }
+
+      const saved = await saveEmailSettings(resolved)
+      if (emailSettingsOpIdRef.current !== opId) {
+        return
+      }
+      emailRequestIdRef.current += 1
+      emailRefreshAbortRef.current?.abort()
+      emailRefreshAbortRef.current = null
+      emailRefreshPromiseRef.current = null
+      emailMarkReadPromisesRef.current.clear()
+      emailReadSeqByMessageIdRef.current.clear()
+      emailSettingsRef.current = saved
+      emailDataRef.current = null
+      setEmailSettings(saved)
+      setEmailData(null)
+      setEmailError(null)
+      setIsEmailLoading(false)
+      void loadInboxEmailData(saved)
+    } finally {
+      if (emailSettingsOpIdRef.current === opId) {
+        setIsEmailSettingsBusy(false)
+      }
+    }
+  }, [loadInboxEmailData])
+
+  const handleRemoveEmailSettings = useCallback(async () => {
+    const opId = ++emailSettingsOpIdRef.current
+    setIsEmailSettingsBusy(true)
+    try {
+      await clearEmailSettings()
+      if (emailSettingsOpIdRef.current !== opId) {
+        return
+      }
+      emailRequestIdRef.current += 1
+      emailRefreshAbortRef.current?.abort()
+      emailRefreshAbortRef.current = null
+      emailRefreshPromiseRef.current = null
+      emailMarkReadPromisesRef.current.clear()
+      emailReadSeqByMessageIdRef.current.clear()
+      const empty = defaultEmailSettings()
+      emailSettingsRef.current = empty
+      emailDataRef.current = null
+      setEmailSettings(empty)
+      setEmailData(null)
+      setEmailError(null)
+      setIsEmailLoading(false)
+      setUiSettings((current) => {
+        if (current.activeContent !== 'email') {
+          return current
+        }
+        const nextSettings = { ...current, activeContent: 'workspace' as const }
+        void saveUiSettings(nextSettings).catch(() => showToast('默认空间保存失败'))
+        return nextSettings
+      })
+    } finally {
+      if (emailSettingsOpIdRef.current === opId) {
+        setIsEmailSettingsBusy(false)
+      }
+    }
+  }, [showToast])
+
+  const handleSelectEmail = useCallback(() => {
+    updateActiveContent('email')
+    void loadInboxEmailData(emailSettingsRef.current)
+  }, [loadInboxEmailData, updateActiveContent])
+
+  const handleMarkEmailRead = useCallback(async (
+    messageId: string,
+    requestSettings: EmailSettings,
+    alreadyRead = false,
+  ) => {
+    const expectedKey = `${requestSettings.baseUrl}\0${requestSettings.apiKey}`
+    const currentKeyBefore = `${emailSettingsRef.current.baseUrl}\0${emailSettingsRef.current.apiKey}`
+    if (!isEmailConfigured(requestSettings) || currentKeyBefore !== expectedKey) {
+      return
+    }
+
+    const applyReadState = () => {
+      const currentKeyAfter = `${emailSettingsRef.current.baseUrl}\0${emailSettingsRef.current.apiKey}`
+      if (currentKeyAfter !== expectedKey) {
+        return
+      }
+      const seq = ++emailReadMutationSeqRef.current
+      emailReadSeqByMessageIdRef.current.set(messageId, seq)
+      const needsResync = shouldResyncInboxAfterMarkRead(
+        emailDataRef.current,
+        messageId,
+        emailRefreshPromiseRef.current !== null,
+      )
+      setEmailData((current) => {
+        const next = markInboxEmailRead(current, messageId)
+        emailDataRef.current = next
+        return next
+      })
+      if (needsResync) {
+        void loadInboxEmailData(requestSettings, { force: true })
+      }
+    }
+
+    if (alreadyRead) {
+      applyReadState()
+      return
+    }
+
+    const dedupeKey = `${expectedKey}\0${messageId}`
+    const pending = emailMarkReadPromisesRef.current.get(dedupeKey)
+    if (pending) {
+      return pending
+    }
+
+    const promise = (async () => {
+      await markEmailAsRead(requestSettings, messageId)
+      applyReadState()
+    })().finally(() => {
+      if (emailMarkReadPromisesRef.current.get(dedupeKey) === promise) {
+        emailMarkReadPromisesRef.current.delete(dedupeKey)
+      }
+    })
+    emailMarkReadPromisesRef.current.set(dedupeKey, promise)
+    return promise
+  }, [loadInboxEmailData])
 
   const persistGithubStarHistory = useCallback(async (history: GithubStarHistory) => {
     githubStarHistoryRef.current = history
@@ -1176,7 +1399,7 @@ function App() {
 
     const bootstrap = async () => {
       try {
-        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypePreferences, savedGithubRepositoryTypes, savedGitlabConfigs, cachedGitlabData] = await Promise.all([
+        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypePreferences, savedGithubRepositoryTypes, savedGitlabConfigs, cachedGitlabData, savedEmailSettings] = await Promise.all([
           loadState(),
           getOpenTabs(),
           loadS3SyncSettings(),
@@ -1188,6 +1411,7 @@ function App() {
           loadGithubRepositoryTypeState(),
           loadGitlabConfigs(),
           loadGitlabProjectCaches(),
+          loadEmailSettings(),
         ])
 
         if (!isMounted) {
@@ -1203,6 +1427,7 @@ function App() {
         const nextUiSettings = (
           (savedUiSettings.activeContent === 'github' && !savedGithubSettings.token)
           || (savedUiSettings.activeContent === 'gitlab' && !hasSelectedGitlabConfig)
+          || (savedUiSettings.activeContent === 'email' && !isEmailConfigured(savedEmailSettings))
         )
           ? { ...savedUiSettings, activeContent: 'workspace' as const, activeGitlabConfigId: undefined }
           : savedUiSettings
@@ -1220,6 +1445,8 @@ function App() {
             savedGitlabConfigs.some((config) => config.id === configId)
           )),
         ))
+        emailSettingsRef.current = savedEmailSettings
+        setEmailSettings(savedEmailSettings)
         if (
           savedGithubSettings.token
           && cachedGithubData
@@ -1268,6 +1495,17 @@ function App() {
     }
     void loadGitlabProjectData(config)
   }, [gitlabConfigs, isReady, loadGitlabProjectData, uiSettings.activeContent, uiSettings.activeGitlabConfigId])
+
+  useEffect(() => () => {
+    emailRefreshAbortRef.current?.abort()
+  }, [])
+
+  useEffect(() => {
+    if (!isReady || uiSettings.activeContent !== 'email' || !isEmailConfigured(emailSettings)) {
+      return
+    }
+    void loadInboxEmailData(emailSettings)
+  }, [emailSettings, isReady, loadInboxEmailData, uiSettings.activeContent])
 
   useEffect(() => {
     if (!workspace || !hasLoadedRef.current) {
@@ -1412,15 +1650,17 @@ function App() {
         return
       }
 
+      event.preventDefault()
+      event.stopPropagation()
       setSpaceMenuOpenId(null)
     }
 
     document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
+    document.addEventListener('keydown', handleKeyDown, true)
 
     return () => {
       document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
+      document.removeEventListener('keydown', handleKeyDown, true)
     }
   }, [spaceMenuOpenId])
 
@@ -2362,7 +2602,7 @@ function App() {
                     />
                   ))}
                 </SortableContext>
-                {githubSettings.token || gitlabConfigs.length > 0 ? (
+                {githubSettings.token || gitlabConfigs.length > 0 || isEmailConfigured(emailSettings) ? (
                   <div className="mt-2 border-t border-black/6 pt-2">
                     {githubSettings.token ? (
                       <button
@@ -2406,6 +2646,27 @@ function App() {
                         </button>
                       )
                     })}
+                    {isEmailConfigured(emailSettings) ? (
+                      <button
+                        type="button"
+                        aria-current={activeContent === 'email' ? 'page' : undefined}
+                        onClick={handleSelectEmail}
+                        className={clsx(
+                          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                          activeContent === 'email'
+                            ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
+                            : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
+                        )}
+                      >
+                        <Mail className="size-3.5 shrink-0" />
+                        <span className="truncate">Email</span>
+                        {(emailData?.unreadCount ?? 0) > 0 ? (
+                          <span className="ml-auto shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--accent)] [font-variant-numeric:tabular-nums]">
+                            {(emailData?.unreadCount ?? 0) > 99 ? '99+' : emailData?.unreadCount}
+                          </span>
+                        ) : null}
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -2437,8 +2698,20 @@ function App() {
                 isLoading={loadingGitlabConfigIds.has(activeGitlabConfig.id)}
                 onRefresh={() => void loadGitlabProjectData(activeGitlabConfig)}
               />
+            ) : activeContent === 'email' && isEmailConfigured(emailSettings) ? (
+              <EmailInboxView
+                key={`${emailSettings.baseUrl}\0${emailSettings.apiKey}`}
+                data={emailData}
+                error={emailError}
+                isLoading={isEmailLoading}
+                onMarkRead={handleMarkEmailRead}
+                onRefresh={() => void loadInboxEmailData(emailSettings)}
+                settings={emailSettings}
+              />
             ) : activeContent === 'settings' ? (
               <SettingsView
+                emailSettings={emailSettings}
+                isEmailSettingsBusy={isEmailSettingsBusy}
                 fallbackEmojiEnabled={uiSettings.fallbackEmoji}
                 frequentSortEnabled={uiSettings.frequentSort}
                 githubRepositoryTypes={githubRepositoryTypes}
@@ -2460,9 +2733,11 @@ function App() {
                 onImportGithubRepositoryTypes={() => githubRepositoryTypeFileInputRef.current?.click()}
                 onPullRemoteFromS3={() => void pullRemoteFromS3()}
                 onPushLocalToS3={() => void pushLocalToS3()}
+                onRemoveEmailSettings={handleRemoveEmailSettings}
                 onRemoveGithubSettings={handleRemoveGithubSettings}
                 onRunS3Backup={() => void performS3Backup()}
                 onRunGithubRepositoryTypeS3Backup={() => void performGithubRepositoryTypeS3Backup()}
+                onSaveEmailSettings={handleSaveEmailSettings}
                 onSaveGithubSettings={handleSaveGithubSettings}
                 onSaveGitlabConfig={handleSaveGitlabConfig}
                 onSaveS3SyncSettings={handleSaveS3SyncSettings}
@@ -2840,11 +3115,13 @@ function MenuAction({
 }
 
 function SettingsView({
+  emailSettings,
   fallbackEmojiEnabled,
   frequentSortEnabled,
   githubRepositoryTypes,
   githubSettings,
   gitlabConfigs,
+  isEmailSettingsBusy,
   isGithubListSyncing,
   isS3Busy,
   isS3Configured,
@@ -2860,9 +3137,11 @@ function SettingsView({
   onImportGithubRepositoryTypes,
   onPullRemoteFromS3,
   onPushLocalToS3,
+  onRemoveEmailSettings,
   onRemoveGithubSettings,
   onRunS3Backup,
   onRunGithubRepositoryTypeS3Backup,
+  onSaveEmailSettings,
   onSaveGithubSettings,
   onSaveGitlabConfig,
   onSaveS3SyncSettings,
@@ -2870,11 +3149,13 @@ function SettingsView({
   s3Operation,
   s3SyncSettings,
 }: {
+  emailSettings: EmailSettings
   fallbackEmojiEnabled: boolean
   frequentSortEnabled: boolean
   githubRepositoryTypes: GithubRepositoryTypeState
   githubSettings: GithubSettings
   gitlabConfigs: GitlabConfig[]
+  isEmailSettingsBusy: boolean
   isGithubListSyncing: boolean
   isS3Busy: boolean
   isS3Configured: boolean
@@ -2890,9 +3171,11 @@ function SettingsView({
   onImportGithubRepositoryTypes: () => void
   onPullRemoteFromS3: () => void
   onPushLocalToS3: () => void
+  onRemoveEmailSettings: () => Promise<void>
   onRemoveGithubSettings: () => Promise<void>
   onRunS3Backup: () => void
   onRunGithubRepositoryTypeS3Backup: () => void
+  onSaveEmailSettings: (draft: EmailSettingsDraft) => Promise<void>
   onSaveGithubSettings: (token: string) => Promise<void>
   onSaveGitlabConfig: (draft: GitlabConfigDraft) => Promise<void>
   onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
@@ -2906,7 +3189,7 @@ function SettingsView({
         <div className="flex min-h-8 items-center gap-2.5">
           <h2 className="text-[18px] font-semibold text-[var(--text-strong)]">设置</h2>
           <div className="rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)]">
-            4 组 / {14 + gitlabConfigs.length} 项
+            5 组 / {15 + gitlabConfigs.length} 项
           </div>
         </div>
       </header>
@@ -3001,6 +3284,16 @@ function SettingsView({
                 onSave={onSaveGitlabConfig}
               />
             </div>
+          </SettingsSection>
+
+          <SettingsSection count={1} title="Email" toneKey="settings-email">
+            <EmailSettingsPanel
+              key={emailSettings.baseUrl || 'unconfigured'}
+              isBusy={isEmailSettingsBusy}
+              settings={emailSettings}
+              onRemove={onRemoveEmailSettings}
+              onSave={onSaveEmailSettings}
+            />
           </SettingsSection>
 
           <SettingsSection count={4} title="其他" toneKey="settings-general">
