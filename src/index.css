@@ -113,6 +113,62 @@ dialog::backdrop {
   }
 }
 
+.github-refresh-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  border-radius: 999px;
+  background: rgba(55, 53, 47, 0.08);
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.4s;
+}
+
+.github-refresh-progress:dir(rtl) {
+  --progress-bar-indeterminate-animation: github-refresh-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+
+.github-refresh-progress:indeterminate {
+  --progress-bar-animation: var(
+    --progress-bar-indeterminate-animation,
+    github-refresh-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
+  );
+}
+
+.github-refresh-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.github-refresh-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+  transition: inline-size 220ms ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+.github-refresh-progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 999px;
+  transition: inline-size 220ms ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes github-refresh-progress-indeterminate {
+  from,
+  to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+
+  from {
+    translate: -100%;
+  }
+
+  to {
+    translate: 100cqi;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -121,5 +177,19 @@ dialog::backdrop {
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .github-refresh-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+
+  .github-refresh-progress:indeterminate::-webkit-progress-value {
+    animation-duration: var(--progress-bar-indeterminate-animation-duration) !important;
+    animation-iteration-count: infinite !important;
+  }
+
+  .github-refresh-progress:indeterminate::-moz-progress-bar {
+    animation-duration: var(--progress-bar-indeterminate-animation-duration) !important;
+    animation-iteration-count: infinite !important;
   }
 }

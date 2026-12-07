@@ -40,6 +40,25 @@ export type GithubRepositoryData = {
   owned: GithubRepository[]
 }
 
+export type GithubRefreshProgress = {
+  starred: {
+    status: 'loading' | 'done'
+    loaded: number
+    total?: number
+  }
+  owned: {
+    status: 'loading' | 'done'
+    loaded: number
+    total?: number
+  }
+  forks: {
+    status: 'pending' | 'loading' | 'done'
+    completed: number
+    total: number
+    currentRepository?: string
+  }
+}
+
 export type GithubUserList = {
   id: string
   name: string
@@ -89,6 +108,7 @@ type StarredRepositoriesResponse = {
   viewer: {
     login: string
     starredRepositories: {
+      totalCount?: number
       edges: Array<{
         starredAt: string
         node: RepositoryNode
@@ -102,6 +122,7 @@ type OwnedRepositoriesResponse = {
   viewer: {
     login: string
     repositories: {
+      totalCount?: number
       nodes: RepositoryNode[]
       pageInfo: PageInfo
     }
@@ -226,6 +247,7 @@ const starredRepositoriesQuery = `
         after: $after
         orderBy: { field: STARRED_AT, direction: DESC }
       ) {
+        totalCount
         edges {
           starredAt
           node {
@@ -252,6 +274,7 @@ const ownedRepositoriesQuery = `
         ownerAffiliations: [OWNER]
         orderBy: { field: PUSHED_AT, direction: DESC }
       ) {
+        totalCount
         nodes {
           ...GithubRepositoryFields
         }
@@ -368,18 +391,54 @@ export async function validateGithubToken(token: string) {
   return data.viewer.login
 }
 
-export async function fetchGithubRepositories(token: string): Promise<GithubRepositoryData> {
-  const [starredResult, ownedResult] = await Promise.all([
-    fetchAllStarredRepositories(token),
-    fetchAllOwnedRepositories(token),
-  ])
-  const ownedRepositories = await addForkComparisons(token, ownedResult.repositories)
+export async function fetchGithubRepositories(
+  token: string,
+  options?: {
+    onProgress?: (progress: GithubRefreshProgress) => void
+  },
+): Promise<GithubRepositoryData> {
+  const progress: GithubRefreshProgress = {
+    starred: { status: 'loading', loaded: 0 },
+    owned: { status: 'loading', loaded: 0 },
+    forks: { status: 'pending', completed: 0, total: 0 },
+  }
+  let settled = false
+  const reportProgress = () => {
+    if (settled) {
+      return
+    }
+    options?.onProgress?.({
+      starred: { ...progress.starred },
+      owned: { ...progress.owned },
+      forks: { ...progress.forks },
+    })
+  }
 
-  return {
-    login: starredResult.login || ownedResult.login,
-    fetchedAt: Date.now(),
-    starred: starredResult.repositories,
-    owned: ownedRepositories,
+  try {
+    reportProgress()
+    const [starredResult, ownedResult] = await Promise.all([
+      fetchAllStarredRepositories(token, (starred) => {
+        progress.starred = starred
+        reportProgress()
+      }),
+      fetchAllOwnedRepositories(token, (owned) => {
+        progress.owned = owned
+        reportProgress()
+      }),
+    ])
+    const ownedRepositories = await addForkComparisons(token, ownedResult.repositories, (forks) => {
+      progress.forks = forks
+      reportProgress()
+    })
+
+    return {
+      login: starredResult.login || ownedResult.login,
+      fetchedAt: Date.now(),
+      starred: starredResult.repositories,
+      owned: ownedRepositories,
+    }
+  } finally {
+    settled = true
   }
 }
 
@@ -546,7 +605,10 @@ function toGithubUserList(list: UserListNode): GithubUserList {
   }
 }
 
-async function fetchAllStarredRepositories(token: string) {
+async function fetchAllStarredRepositories(
+  token: string,
+  onProgress: (progress: GithubRefreshProgress['starred']) => void,
+) {
   const repositories: GithubRepository[] = []
   let login: string
   let after: string | null = null
@@ -566,12 +628,20 @@ async function fetchAllStarredRepositories(token: string) {
       })),
     )
     after = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null
+    onProgress({
+      status: connection.pageInfo.hasNextPage ? 'loading' : 'done',
+      loaded: repositories.length,
+      ...(typeof connection.totalCount === 'number' ? { total: connection.totalCount } : {}),
+    })
   } while (after)
 
   return { login, repositories }
 }
 
-async function fetchAllOwnedRepositories(token: string) {
+async function fetchAllOwnedRepositories(
+  token: string,
+  onProgress: (progress: GithubRefreshProgress['owned']) => void,
+) {
   const repositories: GithubRepository[] = []
   let login: string
   let after: string | null = null
@@ -586,6 +656,11 @@ async function fetchAllOwnedRepositories(token: string) {
     login = data.viewer.login
     repositories.push(...connection.nodes.map(toGithubRepository))
     after = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null
+    onProgress({
+      status: connection.pageInfo.hasNextPage ? 'loading' : 'done',
+      loaded: repositories.length,
+      ...(typeof connection.totalCount === 'number' ? { total: connection.totalCount } : {}),
+    })
   } while (after)
 
   return { login, repositories }
@@ -612,7 +687,11 @@ function toGithubRepository(repository: RepositoryNode): GithubRepository {
   }
 }
 
-async function addForkComparisons(token: string, repositories: GithubRepository[]) {
+async function addForkComparisons(
+  token: string,
+  repositories: GithubRepository[],
+  onProgress: (progress: GithubRefreshProgress['forks']) => void,
+) {
   const nextRepositories = repositories.map((repository) => (
     repository.isFork && repository.parent
       ? { ...repository, comparisonUnavailable: true }
@@ -625,12 +704,28 @@ async function addForkComparisons(token: string, repositories: GithubRepository[
       && repository.parent?.defaultBranchName
       && repository.defaultBranchName
     ))
+  const total = candidateIndexes.length
+  if (total === 0) {
+    onProgress({ status: 'done', completed: 0, total })
+    return nextRepositories
+  }
+
   let cursor = 0
+  let completed = 0
+  const inProgress = new Map<number, string>()
+  const reportComparisonsInProgress = () => onProgress({
+    status: 'loading',
+    completed,
+    total,
+    currentRepository: inProgress.values().next().value,
+  })
 
   const worker = async () => {
-    while (cursor < candidateIndexes.length) {
+    while (cursor < total) {
       const candidate = candidateIndexes[cursor]
       cursor += 1
+      inProgress.set(candidate.index, candidate.repository.nameWithOwner)
+      reportComparisonsInProgress()
 
       try {
         const comparison = await fetchForkComparison(token, candidate.repository)
@@ -645,17 +740,24 @@ async function addForkComparisons(token: string, repositories: GithubRepository[
           ...candidate.repository,
           comparisonUnavailable: true,
         }
+      } finally {
+        inProgress.delete(candidate.index)
+        completed += 1
+        if (completed < total) {
+          reportComparisonsInProgress()
+        }
       }
     }
   }
 
   await Promise.all(
     Array.from(
-      { length: Math.min(FORK_COMPARE_CONCURRENCY, candidateIndexes.length) },
+      { length: Math.min(FORK_COMPARE_CONCURRENCY, total) },
       () => worker(),
     ),
   )
 
+  onProgress({ status: 'done', completed: total, total, currentRepository: undefined })
   return nextRepositories
 }
 

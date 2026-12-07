@@ -28,14 +28,20 @@ test('UI settings persist the last active content and keep old settings compatib
     assert.deepEqual(legacySettings.githubStarredSort, { field: 'starredAt', direction: 'desc' })
 
     await saveUiSettings({
-      activeContent: 'github',
+      activeContent: 'github-stars',
       fallbackEmoji: true,
       frequentSort: false,
       githubStarredSort: { field: 'trend', direction: 'asc' },
     })
     const savedSettings = await loadUiSettings()
-    assert.equal(savedSettings.activeContent, 'github')
+    assert.equal(savedSettings.activeContent, 'github-stars')
     assert.deepEqual(savedSettings.githubStarredSort, { field: 'trend', direction: 'asc' })
+
+    await saveUiSettings({ ...savedSettings, activeContent: 'github-repos' })
+    assert.equal((await loadUiSettings()).activeContent, 'github-repos')
+
+    values.set('mytab.uiSettings.v1', JSON.stringify({ ...savedSettings, activeContent: 'github' }))
+    assert.equal((await loadUiSettings()).activeContent, 'github-stars')
 
     await saveUiSettings({ ...savedSettings, activeContent: 'settings' })
     assert.equal((await loadUiSettings()).activeContent, 'settings')

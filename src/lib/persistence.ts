@@ -14,7 +14,7 @@ const CLICK_STATS_KEY = 'mytab.clickStats.v1'
 const SYNC_ROOT_TITLE = 'mytab'
 
 export type UiSettings = {
-  activeContent: 'workspace' | 'github' | 'gitlab' | 'email' | 'settings'
+  activeContent: 'workspace' | 'github-stars' | 'github-repos' | 'gitlab' | 'email' | 'settings'
   activeGitlabConfigId?: string
   fallbackEmoji: boolean
   frequentSort: boolean
@@ -117,16 +117,17 @@ export async function loadUiSettings(): Promise<UiSettings> {
       hasChromeStorage() ?
         (await chrome.storage.local.get(UI_SETTINGS_KEY))[UI_SETTINGS_KEY]
       : JSON.parse(window.localStorage.getItem(UI_SETTINGS_KEY) ?? 'null')
+    const storedContent = isRecord(stored) ? stored.activeContent : undefined
+    const activeContent = storedContent === 'github' ? 'github-stars' : storedContent
 
     return {
       activeContent:
-        isRecord(stored) && (
-          stored.activeContent === 'github'
-          || stored.activeContent === 'gitlab'
-          || stored.activeContent === 'email'
-          || stored.activeContent === 'settings'
-        )
-          ? stored.activeContent
+        activeContent === 'github-stars'
+        || activeContent === 'github-repos'
+        || activeContent === 'gitlab'
+        || activeContent === 'email'
+        || activeContent === 'settings'
+          ? activeContent
           : 'workspace',
       activeGitlabConfigId:
         isRecord(stored) && typeof stored.activeGitlabConfigId === 'string'

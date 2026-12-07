@@ -49,6 +49,7 @@ import {
   Settings,
   Smile,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   X,
@@ -92,6 +93,7 @@ import {
   saveGithubSettings,
   updateGithubUserListsForRepository,
   validateGithubToken,
+  type GithubRefreshProgress,
   type GithubRepositoryData,
   type GithubSettings,
 } from './lib/github'
@@ -217,6 +219,12 @@ import type {
 } from './types'
 import { fallbackEmojiForKey, groupToneStyle } from './lib/visual-identity'
 
+type GithubContentView = 'github-stars' | 'github-repos'
+
+const isGithubContentView = (
+  content: UiSettings['activeContent'],
+): content is GithubContentView => content === 'github-stars' || content === 'github-repos'
+
 type ActiveDragItem =
   | {
       type: 'space'
@@ -333,6 +341,7 @@ function App() {
   const [isGithubRepositoryTypeImporting, setIsGithubRepositoryTypeImporting] = useState(false)
   const [githubError, setGithubError] = useState<string | null>(null)
   const [isGithubLoading, setIsGithubLoading] = useState(false)
+  const [githubRefreshProgress, setGithubRefreshProgress] = useState<GithubRefreshProgress | null>(null)
   const [gitlabConfigs, setGitlabConfigs] = useState<GitlabConfig[]>([])
   const [gitlabDataByConfigId, setGitlabDataByConfigId] = useState<Record<string, GitlabProjectData>>({})
   const [gitlabErrorsByConfigId, setGitlabErrorsByConfigId] = useState<Record<string, string>>({})
@@ -403,6 +412,7 @@ function App() {
   }, [])
 
   const activeContent = uiSettings.activeContent
+  const isGithubActive = isGithubContentView(activeContent)
   const updateActiveContent = useCallback((activeContent: UiSettings['activeContent']) => {
     setUiSettings((current) => {
       if (current.activeContent === activeContent) {
@@ -817,11 +827,23 @@ function App() {
 
     githubRefreshStartedRef.current = true
     const requestId = ++githubRequestIdRef.current
+    let isRequestActive = true
     setIsGithubLoading(true)
     setGithubError(null)
+    setGithubRefreshProgress({
+      starred: { status: 'loading', loaded: 0 },
+      owned: { status: 'loading', loaded: 0 },
+      forks: { status: 'pending', completed: 0, total: 0 },
+    })
     const promise = (async () => {
       try {
-        const data = await fetchGithubRepositories(token)
+        const data = await fetchGithubRepositories(token, {
+          onProgress: (progress) => {
+            if (isRequestActive && githubRequestIdRef.current === requestId) {
+              setGithubRefreshProgress(progress)
+            }
+          },
+        })
         if (githubRequestIdRef.current !== requestId) {
           return null
         }
@@ -847,8 +869,10 @@ function App() {
         setGithubError(error instanceof Error ? error.message : 'Github 仓库加载失败')
         return null
       } finally {
+        isRequestActive = false
         if (githubRequestIdRef.current === requestId) {
           setIsGithubLoading(false)
+          setGithubRefreshProgress(null)
         }
       }
     })().finally(() => {
@@ -877,6 +901,7 @@ function App() {
     setGithubSettings(nextSettings)
     setGithubData(null)
     setGithubError(null)
+    setGithubRefreshProgress(null)
     void loadGithubRepositoryData(nextSettings.token)
   }, [loadGithubRepositoryData])
 
@@ -889,10 +914,19 @@ function App() {
     setGithubData(null)
     setGithubError(null)
     setIsGithubLoading(false)
-  }, [])
+    setGithubRefreshProgress(null)
+    setUiSettings((current) => {
+      if (!isGithubContentView(current.activeContent)) {
+        return current
+      }
+      const nextSettings = { ...current, activeContent: 'workspace' as const }
+      void saveUiSettings(nextSettings).catch(() => showToast('默认空间保存失败'))
+      return nextSettings
+    })
+  }, [showToast])
 
-  const handleSelectGithub = useCallback(() => {
-    updateActiveContent('github')
+  const handleSelectGithub = useCallback((target: GithubContentView) => {
+    updateActiveContent(target)
     if (!githubRefreshStartedRef.current && !isGithubLoading) {
       void loadGithubRepositoryData(githubSettings.token)
     }
@@ -1425,7 +1459,7 @@ function App() {
           (config) => config.id === savedUiSettings.activeGitlabConfigId,
         )
         const nextUiSettings = (
-          (savedUiSettings.activeContent === 'github' && !savedGithubSettings.token)
+          (isGithubContentView(savedUiSettings.activeContent) && !savedGithubSettings.token)
           || (savedUiSettings.activeContent === 'gitlab' && !hasSelectedGitlabConfig)
           || (savedUiSettings.activeContent === 'email' && !isEmailConfigured(savedEmailSettings))
         )
@@ -1474,15 +1508,15 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!isReady || uiSettings.activeContent !== 'github' || !githubSettings.token) {
+    if (!isReady || !isGithubActive || !githubSettings.token) {
       return
     }
     void loadGithubRepositoryData(githubSettings.token)
   }, [
     githubSettings.token,
+    isGithubActive,
     isReady,
     loadGithubRepositoryData,
-    uiSettings.activeContent,
   ])
 
   useEffect(() => {
@@ -2605,20 +2639,36 @@ function App() {
                 {githubSettings.token || gitlabConfigs.length > 0 || isEmailConfigured(emailSettings) ? (
                   <div className="mt-2 border-t border-black/6 pt-2">
                     {githubSettings.token ? (
-                      <button
-                        type="button"
-                        aria-current={activeContent === 'github' ? 'page' : undefined}
-                        onClick={handleSelectGithub}
-                        className={clsx(
-                          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
-                          activeContent === 'github'
-                            ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
-                            : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
-                        )}
-                      >
-                        <GitBranch className="size-3.5 shrink-0" />
-                        <span className="truncate">Github</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          aria-current={activeContent === 'github-stars' ? 'page' : undefined}
+                          onClick={() => handleSelectGithub('github-stars')}
+                          className={clsx(
+                            'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                            activeContent === 'github-stars'
+                              ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
+                              : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
+                          )}
+                        >
+                          <Star className="size-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">Github Stars</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-current={activeContent === 'github-repos' ? 'page' : undefined}
+                          onClick={() => handleSelectGithub('github-repos')}
+                          className={clsx(
+                            'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                            activeContent === 'github-repos'
+                              ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
+                              : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
+                          )}
+                        >
+                          <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">Github Repos</span>
+                        </button>
+                      </>
                     ) : null}
                     {gitlabConfigs.map((config) => {
                       const isActive = activeContent === 'gitlab' && activeGitlabConfig?.id === config.id
@@ -2674,12 +2724,15 @@ function App() {
           </aside>
 
           <main id="main-content" className="h-screen min-h-0 overflow-hidden border-x border-black/7 bg-[var(--surface)]">
-            {activeContent === 'github' ? (
+            {isGithubActive && githubSettings.token ? (
               <GithubRepositoryView
+                key={activeContent}
+                view={activeContent === 'github-repos' ? 'owned' : 'starred'}
                 data={githubData}
                 error={githubError}
                 history={githubStarHistory}
                 isLoading={isGithubLoading}
+                refreshProgress={githubRefreshProgress}
                 repositoryTypes={githubRepositoryTypes}
                 starredSort={uiSettings.githubStarredSort}
                 onAddRepositoryType={handleAddAndAssignGithubRepositoryType}

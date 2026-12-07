@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Check,
   ChevronDown,
   ChevronsDown,
   ChevronsUp,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Smile,
+  Star,
   Trash2,
 } from 'lucide-react'
 import {
@@ -25,10 +27,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type KeyboardEvent,
 } from 'react'
 import { SwitchIndicator } from './SwitchIndicator'
-import type { GithubRepository, GithubRepositoryData, GithubSettings } from './lib/github'
+import type {
+  GithubRefreshProgress,
+  GithubRepository,
+  GithubRepositoryData,
+  GithubSettings,
+} from './lib/github'
 import {
   calculateDailyStarIncrements,
   calculateThirtyDayStarChange,
@@ -46,7 +52,7 @@ import {
 import { fallbackEmojiForKey, repositoryTypeToneForKey } from './lib/visual-identity'
 import type { GithubStarredSort } from './lib/persistence'
 
-type GithubTab = 'starred' | 'owned'
+type GithubViewMode = 'starred' | 'owned'
 type SortDirection = 'asc' | 'desc'
 type StarredSortField = 'name' | 'stargazerCount' | 'trend' | 'starredAt' | 'lastCommitAt'
 type OwnedSortField = 'name' | 'lastCommitAt'
@@ -95,8 +101,10 @@ export function GithubRepositoryView({
   onRepositoryTypeChange,
   onRefresh,
   onStarredSortChange,
+  refreshProgress,
   repositoryTypes,
   starredSort,
+  view,
 }: {
   data: GithubRepositoryData | null
   error: string | null
@@ -106,23 +114,30 @@ export function GithubRepositoryView({
   onRepositoryTypeChange: (repository: GithubRepository, typeKey: string, selected: boolean) => void
   onRefresh: () => void
   onStarredSortChange: (sort: GithubStarredSort) => void
+  refreshProgress?: GithubRefreshProgress | null
   repositoryTypes: GithubRepositoryTypeState
   starredSort: GithubStarredSort
+  view: GithubViewMode
 }) {
-  const [activeTab, setActiveTab] = useState<GithubTab>('starred')
+  const isStarredView = view === 'starred'
+  const viewTitle = isStarredView ? 'Github Stars' : 'Github Repos'
   const [ownedSort, setOwnedSort] = useState<OwnedSort>({ field: 'lastCommitAt', direction: 'desc' })
   const [expandedRepositoryIds, setExpandedRepositoryIds] = useState<Set<string>>(() => new Set())
   const [renderedRepositoryDetailIds, setRenderedRepositoryDetailIds] = useState<Set<string>>(() => new Set())
   const [searchQuery, setSearchQuery] = useState('')
   const now = useSyncExternalStore(subscribeToMinuteClock, getMinuteClock, getMinuteClock)
-  const starredTrendChanges = useMemo(() => new Map(
-    (data?.starred ?? []).map((repository) => [
-      repository.id,
-      calculateSevenDayStarChange(
-        getGithubRepositoryStarSamples(history, data?.login ?? '', repository.id),
-      ),
-    ]),
-  ), [data, history])
+  const starredTrendChanges = useMemo(() => (
+    isStarredView
+      ? new Map(
+          (data?.starred ?? []).map((repository) => [
+            repository.id,
+            calculateSevenDayStarChange(
+              getGithubRepositoryStarSamples(history, data?.login ?? '', repository.id),
+            ),
+          ]),
+        )
+      : new Map<string, number | undefined>()
+  ), [data, history, isStarredView])
   const repositoryTypeSearchTextById = useMemo(() => {
     const login = data?.login.trim().toLowerCase() ?? ''
     const repositories = repositoryTypes.accounts[login]?.repositories ?? {}
@@ -146,7 +161,7 @@ export function GithubRepositoryView({
       return []
     }
 
-    const sortedRepositories = activeTab === 'starred'
+    const sortedRepositories = isStarredView
       ? sortGithubRepositories(
           data.starred,
           starredSort.field,
@@ -163,12 +178,20 @@ export function GithubRepositoryView({
           repositoryTypeSearchTextById.get(repository.id) ?? '',
         ))
       : sortedRepositories
-  }, [activeTab, data, ownedSort, repositoryTypeSearchTextById, searchQuery, starredSort, starredTrendChanges])
+  }, [data, isStarredView, ownedSort, repositoryTypeSearchTextById, searchQuery, starredSort, starredTrendChanges])
   const starredRepositories = data?.starred ?? []
-  const expandedRepositoryCount = starredRepositories.reduce(
-    (count, repository) => count + (expandedRepositoryIds.has(repository.id) ? 1 : 0),
-    0,
-  )
+  const totalRepositoryCount = isStarredView ? starredRepositories.length : (data?.owned.length ?? 0)
+  const profileUrl = data?.login
+    ? isStarredView
+      ? `https://github.com/stars/${encodeURIComponent(data.login)}`
+      : `https://github.com/${encodeURIComponent(data.login)}?tab=repositories`
+    : ''
+  const expandedRepositoryCount = isStarredView
+    ? starredRepositories.reduce(
+        (count, repository) => count + (expandedRepositoryIds.has(repository.id) ? 1 : 0),
+        0,
+      )
+    : 0
   const handleRepositoryDetailsExited = useCallback((repositoryId: string) => {
     setRenderedRepositoryDetailIds((current) => {
       if (!current.has(repositoryId)) {
@@ -180,55 +203,32 @@ export function GithubRepositoryView({
     })
   }, [])
 
-  const selectAdjacentTab = (event: KeyboardEvent<HTMLButtonElement>, tab: GithubTab) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') {
-      return
-    }
-
-    event.preventDefault()
-    const nextTab = tab === 'starred' ? 'owned' : 'starred'
-    setActiveTab(nextTab)
-    document.getElementById(`github-tab-${nextTab}`)?.focus()
-  }
-
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden font-medium">
       <header className="scrollbar-thin shrink-0 overflow-x-auto overflow-y-hidden border-b border-black/6">
         <div className="flex min-w-[640px] items-center gap-2 px-4 py-2.5">
-          <h2 className="sr-only">Github</h2>
-          <GitBranch className="size-5 shrink-0 text-[var(--text-strong)]" aria-hidden="true" />
+          {isStarredView ? (
+            <Star className="size-5 shrink-0 text-[var(--text-strong)]" aria-hidden="true" />
+          ) : (
+            <GitBranch className="size-5 shrink-0 text-[var(--text-strong)]" aria-hidden="true" />
+          )}
+          <h2 className="shrink-0 truncate text-[14px] font-semibold text-[var(--text-strong)]">
+            {viewTitle}
+          </h2>
+          <span className="shrink-0 rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+            {totalRepositoryCount.toLocaleString()} 个仓库
+          </span>
           {data?.login ? (
             <a
-              href={`https://github.com/stars/${encodeURIComponent(data.login)}`}
+              href={profileUrl}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label={`打开 @${data.login} 的 Github Stars`}
+              aria-label={`打开 @${data.login} 的 ${viewTitle}`}
               className="max-w-32 shrink-0 truncate rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)] transition-colors hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
             >
               @{data.login}
             </a>
           ) : null}
-
-          <div className="flex shrink-0 items-center gap-1" role="tablist" aria-label="Github 仓库分类">
-            <GithubTabButton
-              id="github-tab-starred"
-              isActive={activeTab === 'starred'}
-              label="关注仓库"
-              count={data?.starred.length ?? 0}
-              controls="github-panel-starred"
-              onClick={() => setActiveTab('starred')}
-              onKeyDown={(event) => selectAdjacentTab(event, 'starred')}
-            />
-            <GithubTabButton
-              id="github-tab-owned"
-              isActive={activeTab === 'owned'}
-              label="我的仓库"
-              count={data?.owned.length ?? 0}
-              controls="github-panel-owned"
-              onClick={() => setActiveTab('owned')}
-              onKeyDown={(event) => selectAdjacentTab(event, 'owned')}
-            />
-          </div>
 
           <form
             className="relative ml-auto min-w-32 basis-40 grow-0 shrink-0 transition-[flex-grow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-within:grow focus-within:shrink"
@@ -238,9 +238,9 @@ export function GithubRepositoryView({
             target="_blank"
             rel="noopener noreferrer"
           >
-            <label className="sr-only" htmlFor="github-repository-search">搜索 Github 仓库</label>
+            <label className="sr-only" htmlFor={`github-repository-search-${view}`}>搜索 {viewTitle}</label>
             <input
-              id="github-repository-search"
+              id={`github-repository-search-${view}`}
               name="q"
               type="search"
               value={searchQuery}
@@ -259,7 +259,7 @@ export function GithubRepositoryView({
             </button>
           </form>
 
-          {activeTab === 'starred' ? (
+          {isStarredView ? (
             <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
@@ -291,24 +291,27 @@ export function GithubRepositoryView({
           <button
             type="button"
             aria-label="刷新 Github 仓库"
-            title="刷新"
+            title={isLoading ? '正在刷新' : '刷新'}
             disabled={isLoading}
             onClick={onRefresh}
             className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 enabled:active:scale-[0.95] enabled:hover:bg-[var(--panel)] enabled:hover:text-[var(--text-strong)] disabled:cursor-not-allowed disabled:opacity-55"
           >
-            <RefreshCw className={clsx('size-3.5', isLoading ? 'animate-spin motion-reduce:animate-none' : '')} />
+            <RefreshCw className={clsx('size-3.5', isLoading ? 'animate-spin motion-reduce:animate-none' : '')} aria-hidden="true" />
           </button>
         </div>
       </header>
 
-      <div
-        id={`github-panel-${activeTab}`}
-        role="tabpanel"
-        aria-labelledby={`github-tab-${activeTab}`}
-        className="scrollbar-thin min-h-0 flex-1 overflow-auto px-4 pb-3 pt-3"
-      >
+      <div className="scrollbar-thin min-h-0 flex-1 overflow-auto px-4 pb-3 pt-3">
         <div aria-live="polite" className="sr-only">
-          {isLoading ? '正在加载 Github 仓库' : error ? `加载失败：${error}` : `已加载 ${repositories.length} 个仓库`}
+          {isLoading
+            ? refreshProgress?.forks.status === 'loading'
+              ? '正在对比 Fork 仓库'
+              : refreshProgress?.forks.status === 'done'
+                ? '仓库已获取，正在保存'
+                : '正在加载 Github 仓库'
+            : error
+              ? `加载失败：${error}`
+              : `已加载 ${repositories.length} 个仓库`}
         </div>
 
         {error ? (
@@ -333,9 +336,9 @@ export function GithubRepositoryView({
           <div className="flex min-h-[260px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] px-5 text-center text-[13px] text-[var(--muted)]">
             {searchQuery.trim()
               ? '没有匹配的仓库'
-              : activeTab === 'starred' ? '暂无关注仓库' : '暂无本人拥有的仓库'}
+              : isStarredView ? '暂无关注仓库' : '暂无本人拥有的仓库'}
           </div>
-        ) : activeTab === 'starred' ? (
+        ) : isStarredView ? (
           <StarredRepositoryTable
             history={history}
             expandedRepositoryIds={expandedRepositoryIds}
@@ -374,50 +377,167 @@ export function GithubRepositoryView({
           />
         )}
       </div>
+
+      {isLoading ? (
+        <GithubRefreshStatusBar progress={refreshProgress ?? null} />
+      ) : null}
     </div>
   )
 }
 
-function GithubTabButton({
-  count,
-  controls,
-  id,
-  isActive,
-  label,
-  onClick,
-  onKeyDown,
+function GithubRefreshStatusBar({
+  progress,
 }: {
-  count: number
-  controls: string
-  id: string
-  isActive: boolean
+  progress: GithubRefreshProgress | null
+}) {
+  const starred = progress?.starred ?? { status: 'loading' as const, loaded: 0 }
+  const owned = progress?.owned ?? { status: 'loading' as const, loaded: 0 }
+  const forks = progress?.forks ?? { status: 'pending' as const, completed: 0, total: 0 }
+
+  const metrics = calculateGithubRefreshMetrics(starred, owned, forks)
+  const percent = metrics
+    ? Math.min(
+        starred.status === 'done' && owned.status === 'done' && forks.status === 'done' ? 100 : 99,
+        Math.round((metrics.value / metrics.max) * 100),
+      )
+    : null
+
+  return (
+    <div className="shrink-0 border-t border-black/6 bg-[var(--surface-muted)] px-4 py-2 text-[12px] text-[var(--text)]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-strong)]">
+          <RefreshCw className="size-3 shrink-0 animate-spin text-[var(--accent)] motion-reduce:animate-none" aria-hidden="true" />
+          <span>刷新详情</span>
+        </span>
+
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 [font-variant-numeric:tabular-nums]">
+          <GithubRefreshStageItem
+            label="关注仓库"
+            status={starred.status}
+            detail={formatRepositoryCountProgress(starred.loaded, starred.total, starred.status)}
+          />
+          <GithubRefreshStageItem
+            label="我的仓库"
+            status={owned.status}
+            detail={formatRepositoryCountProgress(owned.loaded, owned.total, owned.status)}
+          />
+          {forks.total > 0 || forks.status === 'loading' ? (
+            <GithubRefreshStageItem
+              label="Fork 对比"
+              status={forks.status}
+              detail={`${forks.completed.toLocaleString()}/${forks.total.toLocaleString()}`}
+              extra={forks.status === 'loading' ? forks.currentRepository : undefined}
+            />
+          ) : null}
+        </div>
+
+        {percent !== null ? (
+          <span className="ml-auto shrink-0 text-[11px] font-medium text-[var(--text)] [font-variant-numeric:tabular-nums]">
+            {percent}%
+          </span>
+        ) : null}
+      </div>
+
+      <progress
+        className="github-refresh-progress mt-1.5 block h-1 w-full"
+        aria-label="Github 仓库刷新进度"
+        max={metrics?.max}
+        value={metrics?.value}
+      />
+    </div>
+  )
+}
+
+function GithubRefreshStageItem({
+  detail,
+  extra,
+  label,
+  status,
+}: {
+  detail: string
+  extra?: string
   label: string
-  onClick: () => void
-  onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void
+  status: 'pending' | 'loading' | 'done'
 }) {
   return (
-    <button
-      type="button"
-      id={id}
-      role="tab"
-      aria-controls={controls}
-      aria-selected={isActive}
-      tabIndex={isActive ? 0 : -1}
-      onClick={onClick}
-      onKeyDown={onKeyDown}
-      className={clsx(
-        'inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
-        isActive
-          ? 'bg-[var(--nav-active)] font-medium text-[var(--text-strong)]'
-          : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
+    <span className="inline-flex min-w-0 items-center gap-1">
+      {status === 'done' ? (
+        <Check className="size-3 shrink-0 text-emerald-600" aria-hidden="true" />
+      ) : (
+        <span
+          className={clsx(
+            'size-1.5 shrink-0 rounded-full',
+            status === 'loading' ? 'bg-[var(--accent)]' : 'bg-black/20',
+          )}
+          aria-hidden="true"
+        />
       )}
-    >
-      {label}
-      <span className="text-[12px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
-        {count.toLocaleString()}
+      <span className={status === 'done' ? 'text-[var(--text)]' : 'text-[var(--text-strong)]'}>
+        {label}
       </span>
-    </button>
+      <span className="text-[var(--text)]">{detail}</span>
+      {extra ? (
+        <span
+          title={extra}
+          className="max-w-44 truncate rounded bg-[var(--panel)] px-1 py-0.5 text-[11px] text-[var(--text)]"
+        >
+          {extra}
+        </span>
+      ) : null}
+    </span>
   )
+}
+
+function formatRepositoryCountProgress(
+  loaded: number,
+  total: number | undefined,
+  status: 'loading' | 'done',
+) {
+  if (status === 'done') {
+    return `${loaded.toLocaleString()}`
+  }
+  if (typeof total === 'number' && total > 0) {
+    return `${loaded.toLocaleString()}/${total.toLocaleString()}`
+  }
+  if (loaded > 0) {
+    return `${loaded.toLocaleString()}`
+  }
+  return '获取中…'
+}
+
+function calculateGithubRefreshMetrics(
+  starred: GithubRefreshProgress['starred'],
+  owned: GithubRefreshProgress['owned'],
+  forks: GithubRefreshProgress['forks'],
+) {
+  if (forks.status === 'pending') {
+    return null
+  }
+
+  const starredTotal = starred.status === 'done'
+    ? Math.max(starred.loaded, starred.total ?? starred.loaded)
+    : starred.total
+  const ownedTotal = owned.status === 'done'
+    ? Math.max(owned.loaded, owned.total ?? owned.loaded)
+    : owned.total
+
+  if (starredTotal === undefined || ownedTotal === undefined) {
+    return null
+  }
+
+  const forkTotal = forks.total
+  const forkCompleted = Math.min(forks.completed, forkTotal)
+  const max = starredTotal + ownedTotal + forkTotal
+  if (max <= 0) {
+    return null
+  }
+
+  const rawValue = Math.min(starred.loaded, starredTotal) + Math.min(owned.loaded, ownedTotal) + forkCompleted
+  const allDone = starred.status === 'done' && owned.status === 'done' && forks.status === 'done'
+  return {
+    max,
+    value: allDone ? max : Math.min(rawValue, Math.max(0, max - 1)),
+  }
 }
 
 function StarredRepositoryTable({

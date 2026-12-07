@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import {
   Check,
+  ChevronUp,
   Copy,
   Image,
   Mail,
@@ -23,10 +24,16 @@ import {
   extractSafeEmailAnchor,
   fetchEmailDetail,
   isEmailConfigured,
+  isEmailDetailHeaderCollapsed,
+  resolveEmailDetailHeaderModeOnScroll,
+  resolveEmailIframeScroller,
   safeEmailLinkUrl,
+  toggleEmailDetailHeaderMode,
   type EmailAddress,
+  type EmailDetailHeaderMode,
   type EmailMessageDetail,
   type EmailMessageSummary,
+  type EmailScrollContainerLike,
   type EmailSettings,
   type EmailSettingsDraft,
   type InboxEmailsData,
@@ -103,9 +110,11 @@ export function EmailInboxView({
   const [copiedCode, setCopiedCode] = useState(false)
   const [pendingLink, setPendingLink] = useState<PendingExternalLink | null>(null)
   const [detailFocusNonce, setDetailFocusNonce] = useState(0)
+  const [headerMetaMode, setHeaderMetaMode] = useState<EmailDetailHeaderMode>('auto-expanded')
 
   const searchInputId = useId()
   const listPaneId = useId()
+  const detailMetaId = useId()
   const now = useSyncExternalStore(subscribeToMinuteClock, getMinuteClock, getMinuteClock)
   const detailRequestIdRef = useRef(0)
   const detailAbortRef = useRef<AbortController | null>(null)
@@ -113,6 +122,13 @@ export function EmailInboxView({
   const copyTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
   const pendingLinkRef = useRef<PendingExternalLink | null>(null)
+  const headerMetaModeRef = useRef<EmailDetailHeaderMode>('auto-expanded')
+  const detailScrollTopRef = useRef(0)
+  const activeBodyScrollerRef = useRef<EmailScrollContainerLike | null>(null)
+  const detailFrameRef = useRef<HTMLIFrameElement | null>(null)
+  const attachedFrameDocRef = useRef<Document | null>(null)
+  const detailHeaderRef = useRef<HTMLDivElement | null>(null)
+  const detailMetaWrapperRef = useRef<HTMLDivElement | null>(null)
   const splitContainerRef = useRef<HTMLDivElement | null>(null)
   const dragOffsetYRef = useRef(0)
   const activePointerIdRef = useRef<number | null>(null)
@@ -200,11 +216,65 @@ export function EmailInboxView({
       })
   }, [settings])
 
+  const resetDetailHeaderMeta = useCallback(() => {
+    detailScrollTopRef.current = 0
+    activeBodyScrollerRef.current = null
+    headerMetaModeRef.current = 'auto-expanded'
+    setHeaderMetaMode('auto-expanded')
+  }, [])
+
+  const measureReclaimedHeaderHeight = useCallback(() => {
+    const meta = detailMetaWrapperRef.current
+    if (!meta) {
+      return 0
+    }
+    const metaHeight = meta.getBoundingClientRect().height
+    const header = detailHeaderRef.current
+    if (!header) {
+      return metaHeight
+    }
+    return Math.max(0, header.clientHeight - Math.max(0, header.scrollHeight - metaHeight))
+  }, [])
+
+  const handleDetailBodyScroll = useCallback((scroller: EmailScrollContainerLike) => {
+    const normalizedScrollTop = Math.max(0, Number.isFinite(scroller.scrollTop) ? scroller.scrollTop : 0)
+    const prevScrollTop = activeBodyScrollerRef.current === scroller
+      ? detailScrollTopRef.current
+      : 0
+    activeBodyScrollerRef.current = scroller
+    detailScrollTopRef.current = normalizedScrollTop
+    const nextMode = resolveEmailDetailHeaderModeOnScroll(headerMetaModeRef.current, {
+      scrollTop: normalizedScrollTop,
+      prevScrollTop,
+      scrollHeight: () => scroller.scrollHeight,
+      clientHeight: () => scroller.clientHeight,
+      collapsibleHeight: measureReclaimedHeaderHeight,
+    })
+    if (nextMode !== headerMetaModeRef.current) {
+      headerMetaModeRef.current = nextMode
+      setHeaderMetaMode(nextMode)
+    }
+  }, [measureReclaimedHeaderHeight])
+
+  const toggleHeaderMeta = useCallback(() => {
+    const frameDoc = detailFrameRef.current?.contentDocument
+    const liveScrollTop = activeBodyScrollerRef.current?.scrollTop
+      ?? frameDoc?.scrollingElement?.scrollTop
+      ?? frameDoc?.documentElement?.scrollTop
+      ?? detailScrollTopRef.current
+    const normalizedScrollTop = Math.max(0, Number.isFinite(liveScrollTop) ? liveScrollTop : 0)
+    detailScrollTopRef.current = normalizedScrollTop
+    const nextMode = toggleEmailDetailHeaderMode(headerMetaModeRef.current, normalizedScrollTop)
+    headerMetaModeRef.current = nextMode
+    setHeaderMetaMode(nextMode)
+  }, [])
+
   const openMessage = useCallback((summary: EmailMessageSummary) => {
     detailAbortRef.current?.abort()
     frameCleanupRef.current?.()
     frameCleanupRef.current = null
     returnFocusTargetIdRef.current = summary.id
+    resetDetailHeaderMeta()
 
     const controller = new AbortController()
     detailAbortRef.current = controller
@@ -250,7 +320,7 @@ export function EmailInboxView({
         setIsDetailLoading(false)
         setDetailError(loadError instanceof Error ? loadError.message : '邮件详情加载失败')
       })
-  }, [settings, triggerMarkAsRead])
+  }, [resetDetailHeaderMeta, settings, triggerMarkAsRead])
 
   const closeDetail = useCallback(() => {
     detailAbortRef.current?.abort()
@@ -258,6 +328,7 @@ export function EmailInboxView({
     frameCleanupRef.current = null
     detailRequestIdRef.current += 1
     shouldRestoreListFocusRef.current = true
+    resetDetailHeaderMeta()
     setSelectedSummary(null)
     setDetail(null)
     setDetailError(null)
@@ -267,7 +338,7 @@ export function EmailInboxView({
     setShowRemoteImages(false)
     setCopiedCode(false)
     setPendingLink(null)
-  }, [])
+  }, [resetDetailHeaderMeta])
 
   const selectedMessageId = selectedSummary?.id ?? null
 
@@ -301,13 +372,22 @@ export function EmailInboxView({
     [detailHtml, showRemoteImages],
   )
 
-  const handleFrameLoad = useCallback((frame: HTMLIFrameElement) => {
-    frameCleanupRef.current?.()
-    frameCleanupRef.current = null
+  const attachFrameDocument = useCallback((frame: HTMLIFrameElement, allowAnyDocument: boolean): boolean => {
     const doc = frame.contentDocument
     if (!doc) {
-      return
+      return false
     }
+    // Wait for srcdoc commit before load fires so listeners do not bind to transient about:blank.
+    if (!allowAnyDocument && doc.URL !== 'about:srcdoc') {
+      return false
+    }
+    if (attachedFrameDocRef.current === doc) {
+      return true
+    }
+
+    frameCleanupRef.current?.()
+    frameCleanupRef.current = null
+    attachedFrameDocRef.current = doc
 
     const handleClick = (event: MouseEvent) => {
       const link = extractSafeEmailAnchor(event.target)
@@ -339,13 +419,71 @@ export function EmailInboxView({
       }
     }
 
+    const handleScroll = (event: Event) => {
+      const scroller = resolveEmailIframeScroller(event.target, doc, activeBodyScrollerRef.current)
+      if (!scroller) {
+        return
+      }
+      handleDetailBodyScroll(scroller)
+    }
+
+    const initialScroller = doc.scrollingElement ?? doc.documentElement ?? doc.body ?? null
+    activeBodyScrollerRef.current = initialScroller
+    detailScrollTopRef.current = initialScroller ? Math.max(0, initialScroller.scrollTop) : 0
+
     doc.addEventListener('click', handleClick)
     doc.addEventListener('keydown', handleKeyDown)
+    doc.addEventListener('scroll', handleScroll, { capture: true, passive: true })
     frameCleanupRef.current = () => {
       doc.removeEventListener('click', handleClick)
       doc.removeEventListener('keydown', handleKeyDown)
+      doc.removeEventListener('scroll', handleScroll, true)
+      if (attachedFrameDocRef.current === doc) {
+        attachedFrameDocRef.current = null
+      }
+      activeBodyScrollerRef.current = null
     }
-  }, [closeDetail])
+    return true
+  }, [closeDetail, handleDetailBodyScroll])
+
+  useEffect(() => {
+    if (!iframeSrcDoc) {
+      return
+    }
+    let rafId: number | null = null
+    let intervalId: number | null = null
+    let attempts = 0
+    const stopPolling = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      if (intervalId !== null) {
+        window.clearInterval(intervalId)
+        intervalId = null
+      }
+    }
+    const bindWhenReady = () => {
+      const frame = detailFrameRef.current
+      if (!frame || attachFrameDocument(frame, false)) {
+        stopPolling()
+        return
+      }
+      // Bind as soon as srcdoc DOM is available without waiting for slow remote images to fire load.
+      if (++attempts < 60) {
+        rafId = window.requestAnimationFrame(bindWhenReady)
+      } else if (intervalId === null) {
+        rafId = null
+        intervalId = window.setInterval(bindWhenReady, 250)
+      }
+    }
+    bindWhenReady()
+    return () => {
+      stopPolling()
+      frameCleanupRef.current?.()
+      frameCleanupRef.current = null
+    }
+  }, [attachFrameDocument, detail?.id, iframeSrcDoc, selectedSummary?.id, showRemoteImages])
 
   const updateListRatioFromPointer = useCallback((clientY: number) => {
     const container = splitContainerRef.current
@@ -378,6 +516,7 @@ export function EmailInboxView({
 
   const activeMessage = selectedSummary ? (detail ?? selectedSummary) : null
   const activeSubject = activeMessage ? (activeMessage.subject.trim() || '(无主题)') : ''
+  const isHeaderMetaCollapsed = isEmailDetailHeaderCollapsed(headerMetaMode)
 
   return (
     <div
@@ -668,7 +807,10 @@ export function EmailInboxView({
         >
           {selectedSummary && activeMessage ? (
             <>
-              <div className="scrollbar-thin max-h-[40%] shrink-0 overflow-y-auto overscroll-contain border-b border-black/6 bg-[var(--surface-muted)]/60 px-4 py-2.5">
+              <div
+                ref={detailHeaderRef}
+                className="scrollbar-thin max-h-[40%] shrink-0 overflow-y-auto overscroll-contain border-b border-black/6 bg-[var(--surface-muted)]/60 px-4 py-2.5"
+              >
                 <div className="flex items-start gap-2">
                   <h3
                     ref={detailHeadingRef}
@@ -718,7 +860,10 @@ export function EmailInboxView({
                     {hasRemoteImages ? (
                       <button
                         type="button"
-                        onClick={() => setShowRemoteImages((current) => !current)}
+                        onClick={() => {
+                          resetDetailHeaderMeta()
+                          setShowRemoteImages((current) => !current)
+                        }}
                         className={clsx(
                           'inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
                           showRemoteImages
@@ -733,6 +878,24 @@ export function EmailInboxView({
 
                     <button
                       type="button"
+                      aria-expanded={!isHeaderMetaCollapsed}
+                      aria-controls={detailMetaId}
+                      aria-label={isHeaderMetaCollapsed ? '展开邮件信息' : '收起邮件信息'}
+                      title={isHeaderMetaCollapsed ? '展开邮件信息' : '收起邮件信息'}
+                      onClick={toggleHeaderMeta}
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--panel)] hover:text-[var(--text-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
+                    >
+                      <ChevronUp
+                        className={clsx(
+                          'size-3.5 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
+                          isHeaderMetaCollapsed && 'rotate-180',
+                        )}
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    <button
+                      type="button"
                       aria-label="关闭邮件详情"
                       title="关闭详情 (Esc)"
                       onClick={closeDetail}
@@ -743,61 +906,74 @@ export function EmailInboxView({
                   </div>
                 </div>
 
-                <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px] leading-5">
-                  <dt className="text-[var(--muted)]">发件人</dt>
-                  <dd className="min-w-0 break-words text-[var(--text-strong)] select-text">
-                    {formatAddressList(activeMessage.from)}
-                  </dd>
-                  {detail && detail.to.length > 0 ? (
-                    <>
-                      <dt className="text-[var(--muted)]">收件人</dt>
-                      <dd className="min-w-0 break-words text-[var(--text)] select-text">
-                        {formatAddressList(detail.to)}
+                <div
+                  ref={detailMetaWrapperRef}
+                  id={detailMetaId}
+                  aria-hidden={isHeaderMetaCollapsed}
+                  inert={isHeaderMetaCollapsed}
+                  className={clsx(
+                    'grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
+                    isHeaderMetaCollapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100',
+                  )}
+                >
+                  <div className="min-h-0 overflow-hidden">
+                    <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px] leading-5">
+                      <dt className="text-[var(--muted)]">发件人</dt>
+                      <dd className="min-w-0 break-words text-[var(--text-strong)] select-text">
+                        {formatAddressList(activeMessage.from)}
                       </dd>
-                    </>
-                  ) : null}
-                  {detail && detail.cc.length > 0 ? (
-                    <>
-                      <dt className="text-[var(--muted)]">抄送</dt>
-                      <dd className="min-w-0 break-words text-[var(--text)] select-text">
-                        {formatAddressList(detail.cc)}
+                      {detail && detail.to.length > 0 ? (
+                        <>
+                          <dt className="text-[var(--muted)]">收件人</dt>
+                          <dd className="min-w-0 break-words text-[var(--text)] select-text">
+                            {formatAddressList(detail.to)}
+                          </dd>
+                        </>
+                      ) : null}
+                      {detail && detail.cc.length > 0 ? (
+                        <>
+                          <dt className="text-[var(--muted)]">抄送</dt>
+                          <dd className="min-w-0 break-words text-[var(--text)] select-text">
+                            {formatAddressList(detail.cc)}
+                          </dd>
+                        </>
+                      ) : null}
+                      <dt className="text-[var(--muted)]">邮箱</dt>
+                      <dd className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[var(--text)] select-text">
+                        <span className="break-words">
+                          {activeMessage.accountEmail}
+                          {activeMessage.forwardedVia ? `（经 ${activeMessage.forwardedVia} 转发）` : ''}
+                        </span>
+                        <time
+                          dateTime={activeMessage.displayTime}
+                          className="text-[var(--muted)] [font-variant-numeric:tabular-nums]"
+                        >
+                          {formatExactTime(activeMessage.displayTime)}
+                        </time>
                       </dd>
-                    </>
-                  ) : null}
-                  <dt className="text-[var(--muted)]">邮箱</dt>
-                  <dd className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[var(--text)] select-text">
-                    <span className="break-words">
-                      {activeMessage.accountEmail}
-                      {activeMessage.forwardedVia ? `（经 ${activeMessage.forwardedVia} 转发）` : ''}
-                    </span>
-                    <time
-                      dateTime={activeMessage.displayTime}
-                      className="text-[var(--muted)] [font-variant-numeric:tabular-nums]"
-                    >
-                      {formatExactTime(activeMessage.displayTime)}
-                    </time>
-                  </dd>
-                </dl>
+                    </dl>
 
-                {detail && detail.attachments.length > 0 ? (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-black/6 pt-1.5">
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
-                      <Paperclip className="size-3" aria-hidden="true" />
-                      附件
-                    </span>
-                    {detail.attachments.map((attachment, index) => (
-                      <span
-                        key={attachment.id ?? `${attachment.filename}-${index}`}
-                        className="inline-flex max-w-64 items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[11px] text-[var(--text-strong)] shadow-[var(--card-shadow)]"
-                      >
-                        <span className="truncate">{attachment.filename}</span>
-                        {attachment.size !== null ? (
-                          <span className="shrink-0 text-[var(--muted)]">{formatByteSize(attachment.size)}</span>
-                        ) : null}
-                      </span>
-                    ))}
+                    {detail && detail.attachments.length > 0 ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-black/6 pt-1.5">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
+                          <Paperclip className="size-3" aria-hidden="true" />
+                          附件
+                        </span>
+                        {detail.attachments.map((attachment, index) => (
+                          <span
+                            key={attachment.id ?? `${attachment.filename}-${index}`}
+                            className="inline-flex max-w-64 items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[11px] text-[var(--text-strong)] shadow-[var(--card-shadow)]"
+                          >
+                            <span className="truncate">{attachment.filename}</span>
+                            {attachment.size !== null ? (
+                              <span className="shrink-0 text-[var(--muted)]">{formatByteSize(attachment.size)}</span>
+                            ) : null}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
+                </div>
 
                 {readSyncError ? (
                   <div role="alert" className="mt-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[12px] leading-5 text-red-800">
@@ -827,18 +1003,25 @@ export function EmailInboxView({
                   </div>
                 ) : iframeSrcDoc ? (
                   <iframe
+                    ref={detailFrameRef}
                     key={`${detail?.id ?? selectedSummary.id}-${showRemoteImages ? 'img' : 'noimg'}`}
                     title={activeSubject}
                     sandbox="allow-same-origin"
                     srcDoc={iframeSrcDoc}
-                    onLoad={(event) => handleFrameLoad(event.currentTarget)}
+                    onLoad={(event) => {
+                      attachFrameDocument(event.currentTarget, true)
+                    }}
                     className={clsx(
                       'absolute inset-0 block h-full w-full border-0 bg-white',
                       isDraggingDivider && 'pointer-events-none',
                     )}
                   />
                 ) : (
-                  <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable]">
+                  <div
+                    key={detail?.id ?? selectedSummary.id}
+                    onScroll={(event) => handleDetailBodyScroll(event.currentTarget)}
+                    className="scrollbar-thin h-full overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable]"
+                  >
                     <pre className="m-0 whitespace-pre-wrap break-words font-sans text-[14px] font-normal leading-6 text-[var(--text-strong)] select-text">
                       {detail?.text?.trim() ? detail.text : '暂无正文内容'}
                     </pre>

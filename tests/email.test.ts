@@ -7,6 +7,7 @@ import {
   fetchEmailDetail,
   fetchInboxEmails,
   isEmailConfigured,
+  isEmailDetailHeaderCollapsed,
   loadEmailSettings,
   markEmailAsRead,
   markInboxEmailRead,
@@ -15,14 +16,167 @@ import {
   parseEmailSettings,
   reconcileInboxEmailsAfterRefresh,
   requestEmailHostPermission,
+  resolveEmailDetailHeaderModeOnScroll,
+  resolveEmailIframeScroller,
   resolveEmailSettingsDraft,
   safeEmailLinkUrl,
   saveEmailSettings,
   shouldResyncInboxAfterMarkRead,
   sortInboxEmails,
+  toggleEmailDetailHeaderMode,
   validateEmailConfig,
   type EmailMessageDetail,
 } from '../src/lib/email.ts'
+
+const longEmailScroll = {
+  scrollTop: 25,
+  prevScrollTop: 0,
+  scrollHeight: 500,
+  clientHeight: 200,
+  collapsibleHeight: 60,
+}
+
+test('Email detail header identifies collapsed modes', () => {
+  assert.equal(isEmailDetailHeaderCollapsed('auto-expanded'), false)
+  assert.equal(isEmailDetailHeaderCollapsed('auto-collapsed'), true)
+  assert.equal(isEmailDetailHeaderCollapsed('manual-expanded'), false)
+  assert.equal(isEmailDetailHeaderCollapsed('manual-collapsed'), true)
+})
+
+test('Email detail header auto-collapses while scrolling down in a long email', () => {
+  for (const scrollTop of [24, 25]) {
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...longEmailScroll, scrollTop }), 'auto-collapsed')
+  }
+  for (const metrics of [{ scrollTop: 23 }, { prevScrollTop: 25 }, { prevScrollTop: 26 }]) {
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...longEmailScroll, ...metrics }), 'auto-expanded')
+  }
+})
+
+test('Email detail header stays expanded when overflow is at or below the collapse buffer', () => {
+  for (const scrollHeight of [283, 284]) {
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...longEmailScroll, scrollHeight }), 'auto-expanded')
+  }
+  assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...longEmailScroll, scrollHeight: 285 }), 'auto-collapsed')
+})
+
+test('Email detail header auto-expands when scrolling up to the top threshold or reaching zero', () => {
+  for (const [scrollTop, prevScrollTop] of [[9, 25], [8, 8], [8, 7]]) {
+    const metrics = { ...longEmailScroll, scrollTop, prevScrollTop }
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-collapsed', metrics), 'auto-collapsed')
+  }
+  for (const [scrollTop, prevScrollTop] of [[8, 9], [0, 25], [0, 0]]) {
+    const metrics = { ...longEmailScroll, scrollTop, prevScrollTop }
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-collapsed', metrics), 'auto-expanded')
+  }
+})
+
+test('Manually expanding the email detail header mid-scroll lasts until returning to the top', () => {
+  const expanded = toggleEmailDetailHeaderMode('auto-collapsed', 9)
+  assert.equal(expanded, 'manual-expanded')
+  assert.equal(toggleEmailDetailHeaderMode('manual-collapsed', 9), 'manual-expanded')
+  assert.equal(toggleEmailDetailHeaderMode(expanded, 9), 'manual-collapsed')
+
+  const down = { ...longEmailScroll, prevScrollTop: 9 }
+  assert.equal(resolveEmailDetailHeaderModeOnScroll(expanded, down), 'manual-expanded')
+  const reset = resolveEmailDetailHeaderModeOnScroll(expanded, { ...longEmailScroll, scrollTop: 8, prevScrollTop: 25 })
+  assert.equal(reset, 'auto-expanded')
+  assert.equal(resolveEmailDetailHeaderModeOnScroll(reset, { ...longEmailScroll, prevScrollTop: 8 }), 'auto-collapsed')
+})
+
+test('Manually collapsing the email detail header persists across scrolls until toggled', () => {
+  const collapsed = toggleEmailDetailHeaderMode('auto-expanded', 0)
+  assert.equal(collapsed, 'manual-collapsed')
+  assert.equal(resolveEmailDetailHeaderModeOnScroll(collapsed, longEmailScroll), 'manual-collapsed')
+  const atTop = { ...longEmailScroll, scrollTop: 0, prevScrollTop: 25 }
+  assert.equal(resolveEmailDetailHeaderModeOnScroll(collapsed, atTop), 'manual-collapsed')
+  assert.equal(toggleEmailDetailHeaderMode(collapsed, 0), 'auto-expanded')
+  assert.equal(toggleEmailDetailHeaderMode('auto-collapsed', 8), 'auto-expanded')
+})
+
+test('Email detail header treats invalid scroll metrics as zero', () => {
+  for (const invalid of [-100, NaN, Infinity, -Infinity]) {
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-collapsed', { ...longEmailScroll, scrollTop: invalid }), 'auto-expanded')
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...longEmailScroll, prevScrollTop: invalid }), 'auto-collapsed')
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...longEmailScroll, scrollHeight: invalid }), 'auto-expanded')
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', {
+      ...longEmailScroll, scrollHeight: 84, clientHeight: invalid,
+    }), 'auto-expanded')
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...longEmailScroll, clientHeight: invalid }), 'auto-collapsed')
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', {
+      ...longEmailScroll, scrollHeight: 224, collapsibleHeight: invalid,
+    }), 'auto-expanded')
+    assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', {
+      ...longEmailScroll, scrollHeight: 225, collapsibleHeight: invalid,
+    }), 'auto-collapsed')
+    assert.equal(toggleEmailDetailHeaderMode('auto-collapsed', invalid), 'auto-expanded')
+  }
+})
+
+test('Email detail header defers layout metric reads until auto-collapse is eligible', () => {
+  let reads = 0
+  const measureHeight = () => {
+    reads += 1
+    return 60
+  }
+  const measureScrollHeight = () => {
+    reads += 1
+    return 500
+  }
+  const measureClientHeight = () => {
+    reads += 1
+    return 200
+  }
+  const lazyMetrics = {
+    ...longEmailScroll,
+    scrollHeight: measureScrollHeight,
+    clientHeight: measureClientHeight,
+    collapsibleHeight: measureHeight,
+  }
+
+  resolveEmailDetailHeaderModeOnScroll('auto-collapsed', lazyMetrics)
+  resolveEmailDetailHeaderModeOnScroll('manual-expanded', lazyMetrics)
+  resolveEmailDetailHeaderModeOnScroll('manual-collapsed', lazyMetrics)
+  resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...lazyMetrics, scrollTop: 23 })
+  resolveEmailDetailHeaderModeOnScroll('auto-expanded', { ...lazyMetrics, prevScrollTop: 30 })
+  assert.equal(reads, 0)
+
+  assert.equal(resolveEmailDetailHeaderModeOnScroll('auto-expanded', lazyMetrics), 'auto-collapsed')
+  assert.equal(reads, 3)
+})
+
+test('Email iframe scroller resolution keeps tracked inner scrollers across viewport growth and minor root scroll', () => {
+  const root = { scrollTop: 0, scrollHeight: 300, clientHeight: 300 }
+  const doc = { scrollingElement: root, documentElement: root, body: { scrollTop: 0, scrollHeight: 300, clientHeight: 300 } }
+
+  assert.equal(resolveEmailIframeScroller(doc, doc), root)
+  assert.equal(resolveEmailIframeScroller(root, doc), root)
+  assert.equal(resolveEmailIframeScroller(doc.body, doc), root)
+
+  const primaryInner = { scrollTop: 40, scrollHeight: 900, clientHeight: 200 }
+  assert.equal(resolveEmailIframeScroller(primaryInner, doc), primaryInner)
+
+  // After header collapse grows the iframe viewport from 300px to 364px, the tracked 200px scroller stays active.
+  const expandedRoot = { scrollTop: 0, scrollHeight: 364, clientHeight: 364 }
+  const expandedDoc = { scrollingElement: expandedRoot, documentElement: expandedRoot }
+  primaryInner.scrollTop = 0
+  assert.equal(resolveEmailIframeScroller(primaryInner, expandedDoc, primaryInner), primaryInner)
+
+  // Minor root scroll (e.g., body padding) neither blocks first-time detection nor hijacks a dominant tracked scroller.
+  const paddedScrolledRoot = { scrollTop: 10, scrollHeight: 332, clientHeight: 300 }
+  const paddedDoc = { scrollingElement: paddedScrolledRoot, documentElement: paddedScrolledRoot }
+  assert.equal(resolveEmailIframeScroller(primaryInner, paddedDoc), primaryInner)
+  assert.equal(resolveEmailIframeScroller(paddedDoc, paddedDoc, primaryInner), null)
+
+  const smallCodeBox = { scrollTop: 40, scrollHeight: 400, clientHeight: 150 }
+  assert.equal(resolveEmailIframeScroller(smallCodeBox, doc), null)
+
+  const horizontalTable = { scrollTop: 0, scrollHeight: 280, clientHeight: 280 }
+  assert.equal(resolveEmailIframeScroller(horizontalTable, doc), null)
+
+  const longRoot = { scrollTop: 0, scrollHeight: 2000, clientHeight: 300 }
+  assert.equal(resolveEmailIframeScroller(primaryInner, { scrollingElement: longRoot }), null)
+  assert.equal(resolveEmailIframeScroller(longRoot, { scrollingElement: longRoot }, primaryInner), longRoot)
+})
 
 const storageKey = 'mytab.emailSettings.v1'
 const settings = {

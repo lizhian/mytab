@@ -1,4 +1,7 @@
 const EMAIL_SETTINGS_KEY = 'mytab.emailSettings.v1'
+const HIDE_SCROLL_THRESHOLD = 24
+const SHOW_TOP_THRESHOLD = 8
+const OVERFLOW_BUFFER = 24
 
 export type EmailSettings = {
   baseUrl: string
@@ -44,6 +47,127 @@ export type EmailMessageDetail = EmailMessageSummary & {
   html: string | null
   verificationCode: string | null
   unsubscribeUrl: string | null
+}
+
+export type EmailDetailHeaderMode =
+  | 'auto-expanded'
+  | 'auto-collapsed'
+  | 'manual-expanded'
+  | 'manual-collapsed'
+
+export type EmailDetailScrollMetrics = {
+  scrollTop: number
+  prevScrollTop: number
+  scrollHeight: number | (() => number)
+  clientHeight: number | (() => number)
+  collapsibleHeight: number | (() => number)
+}
+
+export type EmailScrollContainerLike = {
+  scrollTop: number
+  scrollHeight: number
+  clientHeight: number
+}
+
+function normalizeScrollMetric(value: number): number {
+  return Math.max(0, Number.isFinite(value) ? value : 0)
+}
+
+function readScrollMetric(value: number | (() => number)): number {
+  return normalizeScrollMetric(typeof value === 'function' ? value() : value)
+}
+
+function isScrollContainerLike(value: unknown): value is EmailScrollContainerLike {
+  if (!isRecord(value)) {
+    return false
+  }
+  return typeof value.scrollTop === 'number'
+    && typeof value.scrollHeight === 'number'
+    && typeof value.clientHeight === 'number'
+}
+
+export function resolveEmailIframeScroller(
+  target: unknown,
+  doc: {
+    documentElement?: EmailScrollContainerLike | null
+    body?: EmailScrollContainerLike | null
+    scrollingElement?: EmailScrollContainerLike | null
+  },
+  trackedScroller?: EmailScrollContainerLike | null,
+): EmailScrollContainerLike | null {
+  const rootScroller = doc.scrollingElement ?? doc.documentElement ?? doc.body ?? null
+  if (!rootScroller) {
+    return null
+  }
+  if (trackedScroller && trackedScroller !== rootScroller && target === trackedScroller) {
+    return trackedScroller
+  }
+  if (target === doc || target === rootScroller || target === doc.documentElement || target === doc.body) {
+    if (trackedScroller && trackedScroller !== rootScroller) {
+      const rootOverflow = normalizeScrollMetric(rootScroller.scrollHeight) - normalizeScrollMetric(rootScroller.clientHeight)
+      const trackedOverflow = normalizeScrollMetric(trackedScroller.scrollHeight) - normalizeScrollMetric(trackedScroller.clientHeight)
+      if (trackedOverflow > rootOverflow) {
+        return null
+      }
+    }
+    return rootScroller
+  }
+  if (!isScrollContainerLike(target)) {
+    return null
+  }
+  const viewportHeight = normalizeScrollMetric(rootScroller.clientHeight)
+  const rootOverflow = normalizeScrollMetric(rootScroller.scrollHeight) - viewportHeight
+  const targetClientHeight = normalizeScrollMetric(target.clientHeight)
+  const targetOverflow = normalizeScrollMetric(target.scrollHeight) - targetClientHeight
+  if (
+    viewportHeight <= 0
+    || targetOverflow <= 0
+    || targetClientHeight < viewportHeight * 0.6
+    || targetOverflow <= rootOverflow
+  ) {
+    return null
+  }
+  return target
+}
+
+export function isEmailDetailHeaderCollapsed(mode: EmailDetailHeaderMode): boolean {
+  return mode === 'auto-collapsed' || mode === 'manual-collapsed'
+}
+
+export function resolveEmailDetailHeaderModeOnScroll(
+  mode: EmailDetailHeaderMode,
+  metrics: EmailDetailScrollMetrics,
+): EmailDetailHeaderMode {
+  const scrollTop = normalizeScrollMetric(metrics.scrollTop)
+  const prevScrollTop = normalizeScrollMetric(metrics.prevScrollTop)
+
+  switch (mode) {
+    case 'auto-expanded': {
+      if (!(scrollTop > prevScrollTop && scrollTop >= HIDE_SCROLL_THRESHOLD)) {
+        return mode
+      }
+      const overflow = readScrollMetric(metrics.scrollHeight) - readScrollMetric(metrics.clientHeight)
+      const collapsibleHeight = readScrollMetric(metrics.collapsibleHeight)
+      return overflow > collapsibleHeight + OVERFLOW_BUFFER
+        ? 'auto-collapsed'
+        : mode
+    }
+    case 'auto-collapsed':
+      return scrollTop <= SHOW_TOP_THRESHOLD && (scrollTop < prevScrollTop || scrollTop === 0)
+        ? 'auto-expanded'
+        : mode
+    case 'manual-expanded':
+      return scrollTop <= SHOW_TOP_THRESHOLD ? 'auto-expanded' : mode
+    case 'manual-collapsed':
+      return mode
+  }
+}
+
+export function toggleEmailDetailHeaderMode(mode: EmailDetailHeaderMode, scrollTop: number): EmailDetailHeaderMode {
+  if (!isEmailDetailHeaderCollapsed(mode)) {
+    return 'manual-collapsed'
+  }
+  return normalizeScrollMetric(scrollTop) <= SHOW_TOP_THRESHOLD ? 'auto-expanded' : 'manual-expanded'
 }
 
 export const MAX_INBOX_EMAILS = 100
