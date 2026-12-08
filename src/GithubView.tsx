@@ -19,7 +19,6 @@ import {
 } from 'lucide-react'
 import {
   Fragment,
-  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -36,10 +35,7 @@ import type {
   GithubSettings,
 } from './lib/github'
 import {
-  calculateDailyStarIncrements,
-  calculateThirtyDayStarChange,
-  calculateSevenDayStarChange,
-  calculateTodayStarChange,
+  calculateTwentyFourHourStarChange,
   getGithubRepositoryStarSamples,
   type GithubStarHistory,
 } from './lib/github-star-history'
@@ -68,14 +64,16 @@ let minuteClock = Date.now()
 let minuteClockInterval: number | undefined
 const minuteClockListeners = new Set<() => void>()
 
+function refreshMinuteClock() {
+  minuteClock = Date.now()
+  minuteClockListeners.forEach((clockListener) => clockListener())
+}
+
 function subscribeToMinuteClock(listener: () => void) {
   minuteClockListeners.add(listener)
   if (minuteClockListeners.size === 1) {
     minuteClock = Date.now()
-    minuteClockInterval = window.setInterval(() => {
-      minuteClock = Date.now()
-      minuteClockListeners.forEach((clockListener) => clockListener())
-    }, 60_000)
+    minuteClockInterval = window.setInterval(refreshMinuteClock, 60_000)
   }
 
   return () => {
@@ -126,18 +124,24 @@ export function GithubRepositoryView({
   const [renderedRepositoryDetailIds, setRenderedRepositoryDetailIds] = useState<Set<string>>(() => new Set())
   const [searchQuery, setSearchQuery] = useState('')
   const now = useSyncExternalStore(subscribeToMinuteClock, getMinuteClock, getMinuteClock)
-  const starredTrendChanges = useMemo(() => (
-    isStarredView
-      ? new Map(
-          (data?.starred ?? []).map((repository) => [
-            repository.id,
-            calculateSevenDayStarChange(
-              getGithubRepositoryStarSamples(history, data?.login ?? '', repository.id),
-            ),
-          ]),
-        )
-      : new Map<string, number | undefined>()
-  ), [data, history, isStarredView])
+  useEffect(() => {
+    refreshMinuteClock()
+  }, [data?.fetchedAt, history.updatedAt])
+  const starredTrendChanges = useMemo(() => {
+    if (!isStarredView) {
+      return new Map<string, number | undefined>()
+    }
+    const currentTime = new Date(now)
+    return new Map(
+      (data?.starred ?? []).map((repository) => [
+        repository.id,
+        calculateTwentyFourHourStarChange(
+          getGithubRepositoryStarSamples(history, data?.login ?? '', repository.id),
+          currentTime,
+        ),
+      ]),
+    )
+  }, [data, history, isStarredView, now])
   const repositoryTypeSearchTextById = useMemo(() => {
     const login = data?.login.trim().toLowerCase() ?? ''
     const repositories = repositoryTypes.accounts[login]?.repositories ?? {}
@@ -340,7 +344,6 @@ export function GithubRepositoryView({
           </div>
         ) : isStarredView ? (
           <StarredRepositoryTable
-            history={history}
             expandedRepositoryIds={expandedRepositoryIds}
             renderedRepositoryDetailIds={renderedRepositoryDetailIds}
             login={data?.login ?? ''}
@@ -542,7 +545,6 @@ function calculateGithubRefreshMetrics(
 
 function StarredRepositoryTable({
   expandedRepositoryIds,
-  history,
   login,
   onAddRepositoryType,
   onRepositoryDetailsExited,
@@ -557,7 +559,6 @@ function StarredRepositoryTable({
   trendChanges,
 }: {
   expandedRepositoryIds: ReadonlySet<string>
-  history: GithubStarHistory
   login: string
   onAddRepositoryType: (repository: GithubRepository, name: string) => Promise<void>
   onRepositoryDetailsExited: (repositoryId: string) => void
@@ -571,12 +572,6 @@ function StarredRepositoryTable({
   sort: GithubStarredSort
   trendChanges: Map<string, number | undefined>
 }) {
-  const samplesByRepository = useMemo(() => new Map(
-    repositories.map((repository) => [
-      repository.id,
-      getGithubRepositoryStarSamples(history, login, repository.id),
-    ]),
-  ), [history, login, repositories])
   const maximumPositiveTrend = repositories.reduce(
     (maximum, repository) => Math.max(maximum, trendChanges.get(repository.id) ?? 0),
     0,
@@ -593,14 +588,22 @@ function StarredRepositoryTable({
           <tr className="h-10 align-middle text-[13px] text-[var(--muted)]">
             <SortHeader className="w-auto" field="name" label="仓库名称" sort={sort} onSort={onSort} />
             <SortHeader align="center" className="w-[72px]" field="stargazerCount" label="Star" sort={sort} onSort={onSort} />
-            <SortHeader align="center" className="w-[72px]" field="trend" label="趋势" sort={sort} onSort={onSort} />
+            <SortHeader
+              align="center"
+              ariaLabel="近 24 小时 Star 趋势"
+              className="w-[72px]"
+              field="trend"
+              label="趋势"
+              title="近 24 小时 Star 增量"
+              sort={sort}
+              onSort={onSort}
+            />
             <SortHeader align="center" className="w-[72px]" field="starredAt" label="关注" sort={sort} onSort={onSort} />
             <SortHeader align="center" className="w-[72px]" field="lastCommitAt" label="提交" sort={sort} onSort={onSort} />
           </tr>
         </thead>
         <tbody>
           {repositories.map((repository, index) => {
-            const samples = samplesByRepository.get(repository.id) ?? []
             const isExpanded = expandedRepositoryIds.has(repository.id)
             const followsExpandedRepository = index > 0
               && expandedRepositoryIds.has(repositories[index - 1].id)
@@ -675,7 +678,6 @@ function StarredRepositoryTable({
                     isExpanded={isExpanded}
                     repository={repository}
                     repositoryTypes={activeRepositoryTypes}
-                    samples={samples}
                     selectedTypeKeys={selectedTypeKeys}
                     onAddRepositoryType={onAddRepositoryType}
                     onExited={onRepositoryDetailsExited}
@@ -700,7 +702,6 @@ function LazyRepositoryDetailsRow({
   onRepositoryTypeChange,
   repository,
   repositoryTypes,
-  samples,
   selectedTypeKeys,
 }: {
   detailsId: string
@@ -711,7 +712,6 @@ function LazyRepositoryDetailsRow({
   onRepositoryTypeChange: (repository: GithubRepository, typeKey: string, selected: boolean) => void
   repository: GithubRepository
   repositoryTypes: ActiveRepositoryType[]
-  samples: StarTrendSample[]
   selectedTypeKeys: ReadonlySet<string>
 }) {
   const [isOpen, setIsOpen] = useState(false)
@@ -763,7 +763,6 @@ function LazyRepositoryDetailsRow({
               emojiEnabled={emojiEnabled}
               repository={repository}
               repositoryTypes={repositoryTypes}
-              samples={samples}
               selectedTypeKeys={selectedTypeKeys}
               onAddRepositoryType={onAddRepositoryType}
               onRepositoryTypeChange={onRepositoryTypeChange}
@@ -883,12 +882,6 @@ function OwnedRepositoryTable({
       </table>
     </div>
   )
-}
-
-type StarTrendSample = {
-  date: string
-  starCount: number
-  observedAt: string
 }
 
 function RepositoryTypeChip({
@@ -1035,11 +1028,20 @@ function StarTrendValue({
   change: number | undefined
   maximumPositiveTrend: number
 }) {
+  if (change === undefined) {
+    return (
+      <span title="近 24 小时样本不足" className="text-[var(--muted)]">
+        <span aria-hidden="true">--</span>
+        <span className="sr-only">近 24 小时样本不足</span>
+      </span>
+    )
+  }
+
   return (
     <span
-      title={change === undefined ? undefined : change.toLocaleString()}
-      style={change === undefined ? undefined : { color: getStarTrendColor(change, maximumPositiveTrend) }}
-      className={change === undefined ? 'text-[var(--muted)]' : 'font-medium'}
+      title={change.toLocaleString()}
+      style={{ color: getStarTrendColor(change, maximumPositiveTrend) }}
+      className="font-medium"
     >
       {formatStarChange(change)}
     </span>
@@ -1083,7 +1085,6 @@ function ExpandedRepositoryDetails({
   onRepositoryTypeChange,
   repository,
   repositoryTypes,
-  samples,
   selectedTypeKeys,
 }: {
   emojiEnabled: boolean
@@ -1091,7 +1092,6 @@ function ExpandedRepositoryDetails({
   onRepositoryTypeChange: (repository: GithubRepository, typeKey: string, selected: boolean) => void
   repository: GithubRepository
   repositoryTypes: ActiveRepositoryType[]
-  samples: StarTrendSample[]
   selectedTypeKeys: ReadonlySet<string>
 }) {
   const [isRepositoryTypeSearchOpen, setIsRepositoryTypeSearchOpen] = useState(false)
@@ -1099,11 +1099,6 @@ function ExpandedRepositoryDetails({
   const [isRepositoryTypeSubmitting, setIsRepositoryTypeSubmitting] = useState(false)
   const [repositoryTypeError, setRepositoryTypeError] = useState<string | null>(null)
   const repositoryTypeSearchInputRef = useRef<HTMLInputElement | null>(null)
-  const latest = samples[samples.length - 1]
-  const totalStarCount = repository.stargazerCount ?? latest?.starCount
-  const thirtyDayChange = calculateThirtyDayStarChange(samples)
-  const sevenDayChange = calculateSevenDayStarChange(samples)
-  const todayChange = calculateTodayStarChange(samples)
   const orderedRepositoryTypes = [...repositoryTypes].sort((left, right) => {
     const selectedComparison = Number(selectedTypeKeys.has(right.key)) - Number(selectedTypeKeys.has(left.key))
     return selectedComparison || left.name.localeCompare(right.name, 'zh-CN', {
@@ -1149,24 +1144,14 @@ function ExpandedRepositoryDetails({
   }
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_340px] text-left">
+    <div className="text-left">
       <section className="min-w-0 px-4 py-3.5">
         <p className="text-[13px] font-medium leading-5 text-[var(--text-strong)]">
           {repository.description || '暂无仓库描述'}
         </p>
       </section>
 
-      <section className="border-l border-black/6 px-4 py-3">
-        <div className="grid grid-cols-4 gap-2">
-          <RepositoryStarMetric align="left" label="Star" type="total" value={totalStarCount} />
-          <RepositoryStarMetric align="center" label="30天" type="trend" value={thirtyDayChange} />
-          <RepositoryStarMetric align="center" label="7天" type="trend" value={sevenDayChange} />
-          <RepositoryStarMetric align="right" label="今天" type="trend" value={todayChange} />
-        </div>
-        <DeferredStarIncrementChart repository={repository} samples={samples} />
-      </section>
-
-      <div className="col-span-2 flex min-h-12 flex-wrap items-start gap-1.5 border-t border-black/6 px-4 py-3">
+      <div className="flex min-h-12 flex-wrap items-start gap-1.5 border-t border-black/6 px-4 py-3">
           {visibleRepositoryTypes.map((type) => {
             const isSelected = selectedTypeKeys.has(type.key)
             return (
@@ -1262,197 +1247,6 @@ function ExpandedRepositoryDetails({
   )
 }
 
-function RepositoryStarMetric({
-  align,
-  label,
-  type,
-  value,
-}: {
-  align: 'left' | 'center' | 'right'
-  label: string
-  type: 'total' | 'trend'
-  value: number | undefined
-}) {
-  const displayValue = type === 'trend' ? formatStarChange(value) : formatCompactMetric(value ?? 0)
-  const exactValue = value === undefined
-    ? undefined
-    : type === 'trend' && value > 0 ? `+${value.toLocaleString()}` : value.toLocaleString()
-  const color = value === undefined
-    ? undefined
-    : type === 'total' ? getStarCountColor(value) : getStarTrendColor(value, Math.max(0, value))
-
-  return (
-    <div className={clsx(
-      'flex min-w-0 items-baseline gap-1.5',
-      align === 'center' && 'justify-center',
-      align === 'right' && 'justify-end',
-    )}>
-      <span className="shrink-0 text-[10px] font-medium text-[var(--muted)]">{label}</span>
-      <span
-        title={exactValue}
-        style={color ? { color } : undefined}
-        className={clsx(
-          'min-w-0 truncate text-right text-[12px] font-semibold [font-variant-numeric:tabular-nums]',
-          value === undefined && 'text-[var(--muted)]',
-        )}
-      >
-        {value === undefined ? '--' : displayValue}
-      </span>
-    </div>
-  )
-}
-
-function DeferredStarIncrementChart({
-  repository,
-  samples,
-}: {
-  repository: GithubRepository
-  samples: StarTrendSample[]
-}) {
-  const [isReady, setIsReady] = useState(false)
-
-  useEffect(() => {
-    if (samples.length === 0) {
-      return
-    }
-
-    let firstFrame = 0
-    let secondFrame = 0
-    let idleCallback = 0
-    const renderChart = () => startTransition(() => setIsReady(true))
-
-    firstFrame = window.requestAnimationFrame(() => {
-      secondFrame = window.requestAnimationFrame(() => {
-        idleCallback = window.requestIdleCallback(renderChart, { timeout: 300 })
-      })
-    })
-
-    return () => {
-      window.cancelAnimationFrame(firstFrame)
-      window.cancelAnimationFrame(secondFrame)
-      if (idleCallback) {
-        window.cancelIdleCallback(idleCallback)
-      }
-    }
-  }, [samples.length])
-
-  if (samples.length === 0) {
-    return (
-      <div className="flex h-[78px] items-center justify-center text-[11px] text-[var(--muted)]">
-        暂无趋势数据
-      </div>
-    )
-  }
-
-  if (!isReady) {
-    return <div aria-hidden="true" className="h-[98px]" />
-  }
-
-  const chart = buildStarIncrementChart(samples)
-  if (!chart) {
-    return (
-      <div className="flex h-[98px] items-center justify-center text-[11px] text-[var(--muted)]">
-        暂无增量数据
-      </div>
-    )
-  }
-
-  return (
-    <>
-      <svg
-        role="img"
-        aria-label={`${repository.nameWithOwner} 近 30 天 Star 每日增量`}
-        viewBox="0 0 308 72"
-        className="mt-2 h-[72px] w-full overflow-visible"
-      >
-        <line x1="36" y1="8" x2="36" y2="68" stroke="var(--nav-active)" strokeWidth="1" />
-        <line x1="36" y1={chart.zeroY} x2="308" y2={chart.zeroY} stroke="var(--nav-active)" strokeWidth="1" />
-        <line x1="32" y1="8" x2="36" y2="8" stroke="var(--muted)" strokeWidth="1" />
-        <text
-          x="30"
-          y="11"
-          textAnchor="end"
-          fontSize="9"
-          fontWeight="500"
-          fill="var(--muted)"
-        >
-          {formatStarChange(chart.maximum)}
-        </text>
-        {chart.minimum < 0 && (
-          <text
-            x="30"
-            y="68"
-            textAnchor="end"
-            fontSize="9"
-            fontWeight="500"
-            fill="var(--muted)"
-          >
-            {formatStarChange(chart.minimum)}
-          </text>
-        )}
-        {chart.bars.map((bar) => (
-          <rect
-            key={bar.key}
-            x={bar.x}
-            y={bar.y}
-            width={bar.width}
-            height={bar.height}
-            rx="1"
-            fill={bar.change < 0 ? NEGATIVE_TREND_COLOR : 'var(--accent)'}
-          >
-            <title>{`${formatTrendDate(bar.key)} ${formatStarChange(bar.change)}`}</title>
-          </rect>
-        ))}
-      </svg>
-      <div className="mt-1 flex items-center justify-between pl-[36px] text-[10px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
-        <span>{formatTrendDate(samples[0].date)}</span>
-        <span>{formatTrendDate(samples[samples.length - 1].date)}</span>
-      </div>
-    </>
-  )
-}
-
-function buildStarIncrementChart(samples: StarTrendSample[]) {
-  const increments = calculateDailyStarIncrements(samples)
-  if (increments.length === 0) {
-    return null
-  }
-
-  const changes = increments.map((increment) => increment.change)
-  const minimum = Math.min(0, ...changes)
-  const maximum = Math.max(0, ...changes)
-  const range = maximum - minimum || 1
-  const latestDay = dateKeyToUtcDay(samples[samples.length - 1].date)
-  const firstDay = latestDay - 29
-  const left = 38
-  const right = 308
-  const top = 8
-  const bottom = 68
-  const width = right - left
-  const height = bottom - top
-  const zeroY = top + (maximum / range) * height
-  const barWidth = 5
-  const bars = increments.map((increment) => {
-    const centerX = left + Math.max(0, Math.min(width, ((dateKeyToUtcDay(increment.date) - firstDay) / 29) * width))
-    const valueY = top + ((maximum - increment.change) / range) * height
-    return {
-      key: increment.date,
-      change: increment.change,
-      x: centerX - barWidth / 2,
-      y: Math.min(valueY, zeroY),
-      width: barWidth,
-      height: Math.max(1, Math.abs(valueY - zeroY)),
-    }
-  })
-
-  return {
-    bars,
-    minimum,
-    maximum,
-    zeroY,
-  }
-}
-
 function formatStarChange(change: number | undefined) {
   if (change === undefined) {
     return '--'
@@ -1472,30 +1266,24 @@ function formatCompactMetric(value: number) {
   return `${value < 0 ? '-' : ''}${compact}k`
 }
 
-function formatTrendDate(date: string) {
-  const [, month, day] = date.split('-')
-  return `${Number(month)}/${Number(day)}`
-}
-
-function dateKeyToUtcDay(date: string) {
-  const [year, month, day] = date.split('-').map(Number)
-  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000)
-}
-
 function SortHeader<Field extends string>({
   align = 'left',
+  ariaLabel,
   className,
   field,
   label,
   onSort,
   sort,
+  title,
 }: {
   align?: 'left' | 'center' | 'right'
+  ariaLabel?: string
   className: string
   field: Field
   label: string
   onSort: (field: Field) => void
   sort: { field: string; direction: SortDirection }
+  title?: string
 }) {
   const isActive = sort.field === field
   const ariaSort = isActive ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'
@@ -1508,6 +1296,8 @@ function SortHeader<Field extends string>({
     >
       <button
         type="button"
+        aria-label={ariaLabel}
+        title={title}
         onClick={() => onSort(field)}
         className={clsx(
           'h-10 items-center gap-1 rounded-md px-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',

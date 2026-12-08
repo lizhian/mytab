@@ -783,7 +783,10 @@ function App() {
   const persistGithubStarHistory = useCallback(async (history: GithubStarHistory) => {
     githubStarHistoryRef.current = history
     setGithubStarHistory(history)
-    await saveGithubStarHistory(history)
+    const saved = await saveGithubStarHistory(history)
+    const latest = mergeGithubStarHistories(saved, githubStarHistoryRef.current)
+    githubStarHistoryRef.current = latest
+    setGithubStarHistory(latest)
   }, [])
 
   const persistGithubRepositoryTypes = useCallback(async (state: GithubRepositoryTypeState) => {
@@ -855,6 +858,7 @@ function App() {
           data.login,
           data.starred,
           new Date(data.fetchedAt),
+          new Date(),
         )
         try {
           await persistGithubStarHistory(nextHistory)

@@ -1,8 +1,11 @@
 import type { GithubRepository } from './github'
 
-const GITHUB_STAR_HISTORY_STORAGE_KEY = 'mytab.githubStarHistory.v1'
-const GITHUB_STAR_HISTORY_SCHEMA_VERSION = 1
-const STAR_HISTORY_RETENTION_DAYS = 30
+const GITHUB_STAR_HISTORY_STORAGE_KEY = 'mytab.githubStarHistory.v2'
+const LEGACY_GITHUB_STAR_HISTORY_STORAGE_KEY = 'mytab.githubStarHistory.v1'
+const GITHUB_STAR_HISTORY_SCHEMA_VERSION = 2
+const STAR_HISTORY_RETENTION_MS = 24 * 60 * 60 * 1000
+
+let starHistoryStorageQueue = Promise.resolve()
 
 export type GithubStarSample = {
   starCount: number
@@ -15,7 +18,7 @@ export type GithubRepositoryStarHistory = {
 }
 
 export type GithubStarHistory = {
-  schemaVersion: 1
+  schemaVersion: 2
   updatedAt: string
   accounts: Record<string, {
     repositories: Record<string, GithubRepositoryStarHistory>
@@ -30,27 +33,111 @@ export function emptyGithubStarHistory(): GithubStarHistory {
   }
 }
 
-export async function loadGithubStarHistory(): Promise<GithubStarHistory> {
+export async function loadGithubStarHistory(now = new Date()): Promise<GithubStarHistory> {
   if (!hasChromeStorage()) {
     return emptyGithubStarHistory()
   }
 
   try {
-    const stored = await chrome.storage.local.get(GITHUB_STAR_HISTORY_STORAGE_KEY)
-    return parseGithubStarHistory(stored[GITHUB_STAR_HISTORY_STORAGE_KEY])
+    return await withStarHistoryStorageLock(async () => {
+      const { current, legacy } = await readStarHistoryStorage()
+      const parsedCurrent = parseStoredStarHistory(current)
+      const parsed = parsedCurrent ?? parseStoredStarHistory(legacy)
+      if (!parsed) {
+        return emptyGithubStarHistory()
+      }
+
+      const pruned = pruneGithubStarHistory(parsed, now)
+      try {
+        if (!parsedCurrent || JSON.stringify(parsed) !== JSON.stringify(pruned)) {
+          await chrome.storage.local.set({ [GITHUB_STAR_HISTORY_STORAGE_KEY]: pruned })
+        }
+        if (legacy !== undefined) {
+          await chrome.storage.local.remove?.(LEGACY_GITHUB_STAR_HISTORY_STORAGE_KEY)
+        }
+      } catch {
+        // Keep valid history available if migration or cleanup fails.
+      }
+      return pruned
+    })
   } catch {
     return emptyGithubStarHistory()
   }
 }
 
-export async function saveGithubStarHistory(history: GithubStarHistory) {
+export async function saveGithubStarHistory(
+  history: GithubStarHistory,
+  now = new Date(),
+): Promise<GithubStarHistory> {
   if (!hasChromeStorage()) {
-    return
+    return pruneGithubStarHistory(history, now)
   }
 
-  await chrome.storage.local.set({
-    [GITHUB_STAR_HISTORY_STORAGE_KEY]: history,
+  return withStarHistoryStorageLock(async () => {
+    const { current, legacy } = await readStarHistoryStorage()
+    const existing = parseStoredStarHistory(current) ?? parseStoredStarHistory(legacy) ?? emptyGithubStarHistory()
+    const merged = mergeGithubStarHistories(existing, history, now)
+    await chrome.storage.local.set({ [GITHUB_STAR_HISTORY_STORAGE_KEY]: merged })
+    if (legacy !== undefined) {
+      try {
+        await chrome.storage.local.remove?.(LEGACY_GITHUB_STAR_HISTORY_STORAGE_KEY)
+      } catch {
+        // The v2 write has already succeeded.
+      }
+    }
+    return merged
   })
+}
+
+function withStarHistoryStorageLock<T>(operation: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks
+  if (locks?.request) {
+    return locks.request('mytab.githubStarHistory', operation)
+  }
+
+  // shortcut: the queue only serializes this context, use Web Locks for cross-context writes.
+  const result = starHistoryStorageQueue.then(operation)
+  starHistoryStorageQueue = result.then(() => undefined, () => undefined)
+  return result
+}
+
+async function readStarHistoryStorage() {
+  const stored = await chrome.storage.local.get([
+    GITHUB_STAR_HISTORY_STORAGE_KEY,
+    LEGACY_GITHUB_STAR_HISTORY_STORAGE_KEY,
+  ])
+  return {
+    current: stored[GITHUB_STAR_HISTORY_STORAGE_KEY],
+    legacy: stored[LEGACY_GITHUB_STAR_HISTORY_STORAGE_KEY],
+  }
+}
+
+function shouldReplaceSample(
+  current: GithubStarSample | undefined,
+  candidateObservedAt: string,
+  nowMs: number,
+) {
+  if (!current) {
+    return true
+  }
+  const currentIsFuture = Date.parse(current.observedAt) > nowMs
+  const candidateIsFuture = Date.parse(candidateObservedAt) > nowMs
+  if (currentIsFuture !== candidateIsFuture) {
+    return !candidateIsFuture
+  }
+  return candidateObservedAt > current.observedAt
+}
+
+function parseStoredStarHistory(input: unknown) {
+  if (input === undefined) {
+    return undefined
+  }
+
+  try {
+    return parseGithubStarHistory(input)
+  } catch {
+    return undefined
+  }
 }
 
 export function recordGithubStarCounts(
@@ -58,45 +145,50 @@ export function recordGithubStarCounts(
   login: string,
   repositories: GithubRepository[],
   observedAt = new Date(),
+  now?: Date,
 ) {
   const next = cloneGithubStarHistory(history)
   const normalizedLogin = login.trim()
   const observedAtIso = observedAt.toISOString()
-  const dateKey = toLocalDateKey(observedAt)
+  const hour = toUtcHourKey(observedAt)
+  const pruneReference = now ?? observedAt
 
   if (!normalizedLogin) {
-    return pruneGithubStarHistory(next, observedAt)
+    return pruneGithubStarHistory(next, pruneReference)
   }
 
-  const account = next.accounts[normalizedLogin] ?? { repositories: {} }
-  next.accounts[normalizedLogin] = account
+  const account = getOwnEntry(next.accounts, normalizedLogin) ?? { repositories: {} }
+  setOwnEntry(next.accounts, normalizedLogin, account)
 
   repositories.forEach((repository) => {
     if (!isNonNegativeInteger(repository.stargazerCount)) {
       return
     }
 
-    const repositoryHistory = account.repositories[repository.id] ?? {
+    const repositoryHistory = getOwnEntry(account.repositories, repository.id) ?? {
       nameWithOwner: repository.nameWithOwner,
       samples: {},
     }
-    const currentSample = repositoryHistory.samples[dateKey]
+    const currentSample = getOwnEntry(repositoryHistory.samples, hour)
 
     repositoryHistory.nameWithOwner = repository.nameWithOwner
-    if (!currentSample || observedAtIso > currentSample.observedAt) {
-      repositoryHistory.samples[dateKey] = {
+    const shouldReplace = now
+      ? shouldReplaceSample(currentSample, observedAtIso, now.getTime())
+      : !currentSample || observedAtIso > currentSample.observedAt
+    if (shouldReplace) {
+      setOwnEntry(repositoryHistory.samples, hour, {
         starCount: repository.stargazerCount,
         observedAt: observedAtIso,
-      }
+      })
     }
-    account.repositories[repository.id] = repositoryHistory
+    setOwnEntry(account.repositories, repository.id, repositoryHistory)
   })
 
   if (observedAtIso > next.updatedAt) {
     next.updatedAt = observedAtIso
   }
 
-  return pruneGithubStarHistory(next, observedAt)
+  return pruneGithubStarHistory(next, pruneReference)
 }
 
 export function mergeGithubStarHistories(
@@ -105,24 +197,25 @@ export function mergeGithubStarHistories(
   now = new Date(),
 ) {
   const merged = cloneGithubStarHistory(first)
+  const nowMs = now.getTime()
 
   Object.entries(second.accounts).forEach(([login, secondAccount]) => {
-    const account = merged.accounts[login] ?? { repositories: {} }
-    merged.accounts[login] = account
+    const account = getOwnEntry(merged.accounts, login) ?? { repositories: {} }
+    setOwnEntry(merged.accounts, login, account)
 
     Object.entries(secondAccount.repositories).forEach(([repositoryId, secondRepository]) => {
-      const firstRepository = account.repositories[repositoryId]
+      const firstRepository = getOwnEntry(account.repositories, repositoryId)
       if (!firstRepository) {
-        account.repositories[repositoryId] = cloneRepositoryHistory(secondRepository)
+        setOwnEntry(account.repositories, repositoryId, cloneRepositoryHistory(secondRepository))
         return
       }
 
       const firstLatestObservedAt = latestObservedAt(firstRepository)
       const secondLatestObservedAt = latestObservedAt(secondRepository)
-      Object.entries(secondRepository.samples).forEach(([date, secondSample]) => {
-        const firstSample = firstRepository.samples[date]
-        if (!firstSample || secondSample.observedAt > firstSample.observedAt) {
-          firstRepository.samples[date] = { ...secondSample }
+      Object.entries(secondRepository.samples).forEach(([hour, secondSample]) => {
+        const firstSample = getOwnEntry(firstRepository.samples, hour)
+        if (shouldReplaceSample(firstSample, secondSample.observedAt, nowMs)) {
+          setOwnEntry(firstRepository.samples, hour, { ...secondSample })
         }
       })
 
@@ -138,15 +231,13 @@ export function mergeGithubStarHistories(
 
 export function pruneGithubStarHistory(history: GithubStarHistory, now = new Date()) {
   const next = cloneGithubStarHistory(history)
-  const cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  cutoff.setDate(cutoff.getDate() - (STAR_HISTORY_RETENTION_DAYS - 1))
-  const cutoffKey = toLocalDateKey(cutoff)
+  const cutoff = now.getTime() - STAR_HISTORY_RETENTION_MS
 
   Object.entries(next.accounts).forEach(([login, account]) => {
     Object.entries(account.repositories).forEach(([repositoryId, repository]) => {
-      Object.keys(repository.samples).forEach((date) => {
-        if (date < cutoffKey) {
-          delete repository.samples[date]
+      Object.entries(repository.samples).forEach(([hour, sample]) => {
+        if (Date.parse(sample.observedAt) < cutoff) {
+          delete repository.samples[hour]
         }
       })
 
@@ -168,60 +259,30 @@ export function getGithubRepositoryStarSamples(
   login: string,
   repositoryId: string,
 ) {
-  const samples = history.accounts[login]?.repositories[repositoryId]?.samples ?? {}
+  const account = getOwnEntry(history.accounts, login)
+  const repository = account && getOwnEntry(account.repositories, repositoryId)
+  const samples = repository?.samples ?? {}
   return Object.entries(samples)
-    .map(([date, sample]) => ({ date, ...sample }))
-    .sort((first, second) => first.date.localeCompare(second.date))
+    .map(([hour, sample]) => ({ hour, ...sample }))
+    .sort((first, second) => first.hour.localeCompare(second.hour))
 }
 
-export function calculateSevenDayStarChange(samples: Array<{ date: string; starCount: number }>) {
-  if (samples.length === 0) {
+export function calculateTwentyFourHourStarChange(samples: GithubStarSample[], now = new Date()) {
+  const nowMs = now.getTime()
+  const cutoff = nowMs - STAR_HISTORY_RETENTION_MS
+  const recent = samples
+    .map(({ starCount, observedAt }) => ({ starCount, timestamp: Date.parse(observedAt) }))
+    .filter(({ timestamp }) => timestamp >= cutoff && timestamp <= nowMs)
+    .sort((first, second) => first.timestamp - second.timestamp)
+  if (recent.length < 2) {
     return undefined
   }
 
-  const sorted = [...samples].sort((first, second) => first.date.localeCompare(second.date))
-  const latest = sorted[sorted.length - 1]
-  const latestDate = parseLocalDateKey(latest.date)
-  latestDate.setDate(latestDate.getDate() - 7)
-  const baselineDate = toLocalDateKey(latestDate)
-  const baseline = [...sorted].reverse().find((sample) => sample.date <= baselineDate) ?? sorted[0]
-  return latest.starCount - baseline.starCount
-}
-
-export function calculateThirtyDayStarChange(samples: Array<{ date: string; starCount: number }>) {
-  if (samples.length === 0) {
-    return undefined
-  }
-
-  const sorted = [...samples].sort((first, second) => first.date.localeCompare(second.date))
-  return sorted[sorted.length - 1].starCount - sorted[0].starCount
-}
-
-export function calculateDailyStarIncrements(samples: Array<{ date: string; starCount: number }>) {
-  const sorted = [...samples].sort((first, second) => first.date.localeCompare(second.date))
-
-  return sorted.slice(1).flatMap((sample, index) => {
-    const previous = sorted[index]
-    const previousDate = parseLocalDateKey(sample.date)
-    previousDate.setDate(previousDate.getDate() - 1)
-
-    return previous.date === toLocalDateKey(previousDate)
-      ? [{ date: sample.date, change: sample.starCount - previous.starCount }]
-      : []
-  })
-}
-
-export function calculateTodayStarChange(
-  samples: Array<{ date: string; starCount: number }>,
-  now = new Date(),
-) {
-  return calculateDailyStarIncrements(samples)
-    .find((increment) => increment.date === toLocalDateKey(now))
-    ?.change
+  return recent[recent.length - 1].starCount - recent[0].starCount
 }
 
 export function parseGithubStarHistory(input: unknown): GithubStarHistory {
-  if (!isRecord(input) || input.schemaVersion !== GITHUB_STAR_HISTORY_SCHEMA_VERSION) {
+  if (!isRecord(input) || (input.schemaVersion !== 1 && input.schemaVersion !== GITHUB_STAR_HISTORY_SCHEMA_VERSION)) {
     throw new Error('Star 趋势数据格式无效')
   }
 
@@ -247,29 +308,39 @@ export function parseGithubStarHistory(input: unknown): GithubStarHistory {
       }
 
       const samples: Record<string, GithubStarSample> = {}
-      Object.entries(repositoryInput.samples).forEach(([date, sampleInput]) => {
+      Object.entries(repositoryInput.samples).forEach(([key, sampleInput]) => {
         if (
-          !isLocalDateKey(date)
-          || !isRecord(sampleInput)
+          !isRecord(sampleInput)
           || !isNonNegativeInteger(sampleInput.starCount)
           || typeof sampleInput.observedAt !== 'string'
           || !isIsoDate(sampleInput.observedAt)
         ) {
           throw new Error('Star 趋势数据格式无效')
         }
-        samples[date] = {
-          starCount: sampleInput.starCount,
-          observedAt: sampleInput.observedAt,
+        const hour = toUtcHourKey(new Date(sampleInput.observedAt))
+        const validKey = input.schemaVersion === 1
+          ? isUtcDateKey(key)
+          : key === hour && /^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/.test(key)
+        if (!validKey) {
+          throw new Error('Star 趋势数据格式无效')
+        }
+
+        const currentSample = getOwnEntry(samples, hour)
+        if (!currentSample || sampleInput.observedAt > currentSample.observedAt) {
+          setOwnEntry(samples, hour, {
+            starCount: sampleInput.starCount,
+            observedAt: sampleInput.observedAt,
+          })
         }
       })
 
-      repositories[repositoryId] = {
+      setOwnEntry(repositories, repositoryId, {
         nameWithOwner: repositoryInput.nameWithOwner,
         samples,
-      }
+      })
     })
 
-    accounts[login] = { repositories }
+    setOwnEntry(accounts, login, { repositories })
   })
 
   return {
@@ -279,8 +350,10 @@ export function parseGithubStarHistory(input: unknown): GithubStarHistory {
   }
 }
 
-export function toLocalDateKey(date: Date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+export function toUtcHourKey(date: Date): string {
+  const hour = new Date(date)
+  hour.setUTCMinutes(0, 0, 0)
+  return hour.toISOString()
 }
 
 function cloneGithubStarHistory(history: GithubStarHistory): GithubStarHistory {
@@ -288,9 +361,9 @@ function cloneGithubStarHistory(history: GithubStarHistory): GithubStarHistory {
   Object.entries(history.accounts).forEach(([login, account]) => {
     const repositories: Record<string, GithubRepositoryStarHistory> = {}
     Object.entries(account.repositories).forEach(([repositoryId, repository]) => {
-      repositories[repositoryId] = cloneRepositoryHistory(repository)
+      setOwnEntry(repositories, repositoryId, cloneRepositoryHistory(repository))
     })
-    accounts[login] = { repositories }
+    setOwnEntry(accounts, login, { repositories })
   })
 
   return {
@@ -304,7 +377,7 @@ function cloneRepositoryHistory(repository: GithubRepositoryStarHistory) {
   return {
     nameWithOwner: repository.nameWithOwner,
     samples: Object.fromEntries(
-      Object.entries(repository.samples).map(([date, sample]) => [date, { ...sample }]),
+      Object.entries(repository.samples).map(([hour, sample]) => [hour, { ...sample }]),
     ),
   }
 }
@@ -316,17 +389,22 @@ function latestObservedAt(repository: GithubRepositoryStarHistory) {
   )
 }
 
-function parseLocalDateKey(input: string) {
-  const [year, month, date] = input.split('-').map(Number)
-  return new Date(year, month - 1, date)
+function getOwnEntry<T>(entries: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(entries, key) ? entries[key] : undefined
 }
 
-function isLocalDateKey(input: string) {
+function setOwnEntry<T>(entries: Record<string, T>, key: string, value: T) {
+  Object.defineProperty(entries, key, { value, enumerable: true, writable: true, configurable: true })
+}
+
+function isUtcDateKey(input: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input)) {
     return false
   }
 
-  return toLocalDateKey(parseLocalDateKey(input)) === input
+  const [year, month, day] = input.split('-').map(Number)
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return year >= 1000 && date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
 }
 
 function isIsoDate(input: string) {
@@ -343,9 +421,5 @@ function hasChromeStorage() {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-function pad(value: number) {
-  return String(value).padStart(2, '0')
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

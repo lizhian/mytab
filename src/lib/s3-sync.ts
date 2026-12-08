@@ -182,7 +182,7 @@ export async function syncGithubStarHistory(
       ? mergeGithubStarHistories(remote.history, candidate, now)
       : candidate
 
-    if (remote && JSON.stringify(remote.history) === JSON.stringify(merged)) {
+    if (remote && !remote.needsMigration && JSON.stringify(remote.history) === JSON.stringify(merged)) {
       return merged
     }
 
@@ -200,7 +200,7 @@ export async function syncGithubStarHistory(
       remote ? { 'if-match': remote.etag } : { 'if-none-match': '*' },
     )
 
-    if (response.status === 412) {
+    if (response.status === 412 || response.status === 409) {
       candidate = merged
       continue
     }
@@ -361,6 +361,7 @@ async function fetchRemoteGithubStarHistory(config: S3SyncConfig) {
   return {
     etag,
     history: parseGithubStarHistory(input),
+    needsMigration: isRecord(input) && input.schemaVersion !== 2,
   }
 }
 
