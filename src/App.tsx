@@ -68,6 +68,7 @@ import {
   loadEmailSettings,
   markEmailAsRead,
   markInboxEmailRead,
+  pollUnreadEmailCount,
   reconcileInboxEmailsAfterRefresh,
   requestEmailHostPermission,
   resolveEmailSettingsDraft,
@@ -347,6 +348,7 @@ function App() {
   const [gitlabErrorsByConfigId, setGitlabErrorsByConfigId] = useState<Record<string, string>>({})
   const [loadingGitlabConfigIds, setLoadingGitlabConfigIds] = useState<Set<string>>(() => new Set())
   const [emailSettings, setEmailSettings] = useState<EmailSettings>(defaultEmailSettings)
+  const [emailUnreadCount, setEmailUnreadCount] = useState(0)
   const [emailData, setEmailData] = useState<InboxEmailsData | null>(null)
   const [emailError, setEmailError] = useState<string | null>(null)
   const [isEmailLoading, setIsEmailLoading] = useState(false)
@@ -622,6 +624,7 @@ function App() {
         )
         emailDataRef.current = reconciled
         setEmailData(reconciled)
+        setEmailUnreadCount(reconciled.unreadCount)
       } catch (error) {
         if (emailRequestIdRef.current !== requestId || controller.signal.aborted) {
           return
@@ -673,6 +676,7 @@ function App() {
       emailDataRef.current = null
       setEmailSettings(saved)
       setEmailData(null)
+      setEmailUnreadCount(0)
       setEmailError(null)
       setIsEmailLoading(false)
       void loadInboxEmailData(saved)
@@ -702,6 +706,7 @@ function App() {
       emailDataRef.current = null
       setEmailSettings(empty)
       setEmailData(null)
+      setEmailUnreadCount(0)
       setEmailError(null)
       setIsEmailLoading(false)
       setUiSettings((current) => {
@@ -747,6 +752,9 @@ function App() {
         messageId,
         emailRefreshPromiseRef.current !== null,
       )
+      if (emailDataRef.current?.items.some((item) => item.id === messageId && !item.read)) {
+        setEmailUnreadCount((count) => Math.max(0, count - 1))
+      }
       setEmailData((current) => {
         const next = markInboxEmailRead(current, messageId)
         emailDataRef.current = next
@@ -1537,6 +1545,12 @@ function App() {
   useEffect(() => () => {
     emailRefreshAbortRef.current?.abort()
   }, [])
+
+  useEffect(() => {
+    if (isReady && isEmailConfigured(emailSettings)) {
+      return pollUnreadEmailCount(emailSettings, setEmailUnreadCount)
+    }
+  }, [emailSettings, isReady])
 
   useEffect(() => {
     if (!isReady || uiSettings.activeContent !== 'email' || !isEmailConfigured(emailSettings)) {
@@ -2714,9 +2728,9 @@ function App() {
                       >
                         <Mail className="size-3.5 shrink-0" />
                         <span className="truncate">Email</span>
-                        {(emailData?.unreadCount ?? 0) > 0 ? (
+                        {emailUnreadCount > 0 ? (
                           <span className="ml-auto shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--accent)] [font-variant-numeric:tabular-nums]">
-                            {(emailData?.unreadCount ?? 0) > 99 ? '99+' : emailData?.unreadCount}
+                            {emailUnreadCount > 99 ? '99+' : emailUnreadCount}
                           </span>
                         ) : null}
                       </button>

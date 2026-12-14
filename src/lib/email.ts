@@ -407,6 +407,35 @@ export function extractSafeEmailAnchor(target: unknown): { url: string; label: s
   return { url, label }
 }
 
+export function pollUnreadEmailCount(settings: EmailSettings, onCount: (count: number) => void) {
+  let pending: AbortController | undefined
+
+  async function refresh() {
+    pending?.abort()
+    const controller = new AbortController()
+    pending = controller
+    try {
+      const response = await emailRequest(settings, '/messages?view=unread&limit=1', {
+        method: 'GET',
+        signal: controller.signal,
+      })
+      const data = await readEmailJson(response, 'Email 未读数量响应格式无效')
+      if (!controller.signal.aborted && isRecord(data) && typeof data.total === 'number' && Number.isFinite(data.total)) {
+        onCount(Math.max(0, Math.trunc(data.total)))
+      }
+    } catch {
+      // Keep the last known count until the next poll succeeds.
+    }
+  }
+
+  void refresh()
+  const timer = setInterval(refresh, 10_000)
+  return () => {
+    clearInterval(timer)
+    pending?.abort()
+  }
+}
+
 export async function fetchInboxEmails(settings: EmailSettings, signal?: AbortSignal): Promise<InboxEmailsData> {
   const itemsById = new Map<string, EmailMessageSummary>()
   const query = new URLSearchParams({ view: 'unread', limit: String(MAX_INBOX_EMAILS) })

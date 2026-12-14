@@ -14,6 +14,7 @@ import {
   MAX_INBOX_EMAILS,
   normalizeEmailBaseUrl,
   parseEmailSettings,
+  pollUnreadEmailCount,
   reconcileInboxEmailsAfterRefresh,
   requestEmailHostPermission,
   resolveEmailDetailHeaderModeOnScroll,
@@ -341,6 +342,29 @@ test('Inbox sorts unread first, then by parsed time, time string, and descending
     'newest', 'same-instant', 'same-time-b', 'same-time-a', 'invalid-c', 'invalid-b', 'invalid-a', 'read',
   ])
   assert.deepEqual(items, original)
+})
+
+test('Unread count refreshes immediately and every ten seconds until stopped', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const counts: number[] = []
+  const requests: string[] = []
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    requests.push(new URL(String(input)).search)
+    return Response.json({ total: requests.length === 1 ? 5 : 0 })
+  })
+  const stop = pollUnreadEmailCount(settings, (count) => counts.push(count))
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+  await flush()
+  assert.deepEqual(requests, ['?view=unread&limit=1'])
+  assert.deepEqual(counts, [5])
+  t.mock.timers.tick(9999)
+  assert.equal(requests.length, 1)
+  t.mock.timers.tick(1)
+  await flush()
+  assert.deepEqual(counts, [5, 0])
+  stop()
+  t.mock.timers.tick(10000)
+  assert.equal(requests.length, 2)
 })
 
 test('Inbox fetches one unread page and fills from all messages while keeping the first snapshot of each ID', async (t) => {
