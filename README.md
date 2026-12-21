@@ -85,3 +85,7 @@ npm run preview   # 预览构建产物
 ## 友情链接
 
 - [Linux.do](https://linux.do/)
+
+## License
+
+[MITNC-1.0](LICENSE)
