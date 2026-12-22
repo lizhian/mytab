@@ -1,4 +1,6 @@
 import {
+  GROUP_OPEN_TABS_COMMAND,
+  groupOpenTabsByDomain,
   isMytabPage,
   ORGANIZE_OPEN_TABS_COMMAND,
   organizeOpenTabsByDomain,
@@ -45,12 +47,18 @@ chrome.tabs.onUpdated.addListener((_, changeInfo, tab) => {
 })
 
 chrome.commands.onCommand.addListener((command, tab) => {
-  if (command !== ORGANIZE_OPEN_TABS_COMMAND) {
+  if (command === ORGANIZE_OPEN_TABS_COMMAND) {
+    void organizeOpenTabsByDomain({
+      windowId: tab?.windowId,
+      lastFocusedWindow: true,
+    }).catch(() => undefined)
     return
   }
 
-  void organizeOpenTabsByDomain({
-    windowId: tab?.windowId,
-    lastFocusedWindow: true,
-  }).catch(() => undefined)
+  if (command === GROUP_OPEN_TABS_COMMAND) {
+    void groupOpenTabsByDomain({
+      windowId: tab?.windowId,
+      lastFocusedWindow: true,
+    }).catch(() => undefined)
+  }
 })

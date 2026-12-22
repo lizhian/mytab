@@ -3,7 +3,7 @@
   "name": "标签工作台",
   "description": "A compact new tab workspace for collecting and organizing your current browser tabs.",
   "version": "0.1.0",
-  "permissions": ["tabs", "storage", "bookmarks", "favicon"],
+  "permissions": ["tabs", "tabGroups", "storage", "bookmarks", "favicon"],
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": {
     "service_worker": "background.js",
@@ -16,6 +16,13 @@
         "mac": "Alt+Shift+O"
       },
       "description": "按域名整理当前窗口标签"
+    },
+    "group-open-tabs-by-domain": {
+      "suggested_key": {
+        "default": "Alt+Shift+I",
+        "mac": "Alt+Shift+I"
+      },
+      "description": "按二级域名分组或解散当前窗口标签"
     }
   },
   "chrome_url_overrides": {

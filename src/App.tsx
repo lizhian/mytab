@@ -35,6 +35,7 @@ import {
   GitBranch,
   Globe,
   GripVertical,
+  Layers,
   ListFilter,
   ListTree,
   Mail,
@@ -151,8 +152,10 @@ import {
   type GitlabProjectData,
 } from './lib/gitlab'
 import {
+  getGroupTabsShortcut,
   getOpenTabs,
   getOrganizeTabsShortcut,
+  groupOpenTabsByDomain,
   organizeOpenTabsByDomain,
   openUrlsInBackground,
   removeBrowserTab,
@@ -358,6 +361,7 @@ function App() {
   const [s3Operation, setS3Operation] = useState<'backup' | 'github-types-backup' | 'pull' | 'push' | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [organizeTabsShortcut, setOrganizeTabsShortcut] = useState('')
+  const [groupTabsShortcut, setGroupTabsShortcut] = useState('')
   const hasLoadedRef = useRef(false)
   const isS3SyncingRef = useRef(false)
   const githubRequestIdRef = useRef(0)
@@ -2315,22 +2319,35 @@ function App() {
     }
   }, [showToast])
 
+  const handleGroupOpenTabs = useCallback(async () => {
+    try {
+      const tabs = await groupOpenTabsByDomain()
+      setBrowserTabs(tabs)
+    } catch {
+      showToast('分组/解散标签失败')
+    }
+  }, [showToast])
+
   useEffect(() => {
     let isMounted = true
 
-    const refreshShortcut = async () => {
-      const shortcut = await getOrganizeTabsShortcut()
+    const refreshShortcuts = async () => {
+      const [organizeShortcut, groupShortcut] = await Promise.all([
+        getOrganizeTabsShortcut(),
+        getGroupTabsShortcut(),
+      ])
       if (isMounted) {
-        setOrganizeTabsShortcut(shortcut)
+        setOrganizeTabsShortcut(organizeShortcut)
+        setGroupTabsShortcut(groupShortcut)
       }
     }
 
-    void refreshShortcut()
-    window.addEventListener('focus', refreshShortcut)
+    void refreshShortcuts()
+    window.addEventListener('focus', refreshShortcuts)
 
     return () => {
       isMounted = false
-      window.removeEventListener('focus', refreshShortcut)
+      window.removeEventListener('focus', refreshShortcuts)
     }
   }, [])
 
@@ -2963,6 +2980,14 @@ function App() {
                   onClick={() => void handleSaveCurrentTabs()}
                 >
                   <SaveAll className="size-4" />
+                </PlainIconButton>
+                <PlainIconButton
+                  ariaLabel="按域名分组/解散当前标签"
+                  disabled={collectableBrowserTabCount === 0}
+                  title={groupTabsShortcut ? `按域名分组/解散当前标签 (${groupTabsShortcut})` : '按域名分组/解散当前标签'}
+                  onClick={() => void handleGroupOpenTabs()}
+                >
+                  <Layers className="size-4" />
                 </PlainIconButton>
                 <PlainIconButton
                   ariaLabel="整理当前标签"

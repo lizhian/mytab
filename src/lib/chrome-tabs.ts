@@ -18,6 +18,7 @@ type DomainSortKey = {
 }
 
 export const ORGANIZE_OPEN_TABS_COMMAND = 'organize-open-tabs'
+export const GROUP_OPEN_TABS_COMMAND = 'group-open-tabs-by-domain'
 
 export type OrganizeOpenTabsOptions = {
   windowId?: number
@@ -25,10 +26,113 @@ export type OrganizeOpenTabsOptions = {
 }
 
 const TAB_MOVE_DEBOUNCE_MS = 80
+const MIN_AUTO_GROUP_TAB_COUNT = 3
+const AUTO_TAB_GROUP_COLORS: readonly `${chrome.tabGroups.Color}`[] = [
+  'blue',
+  'cyan',
+  'green',
+  'orange',
+  'pink',
+  'purple',
+  'red',
+  'yellow',
+]
+const MULTI_PART_PUBLIC_SUFFIXES = new Set([
+  'com.cn',
+  'net.cn',
+  'org.cn',
+  'gov.cn',
+  'edu.cn',
+  'ac.cn',
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'me.uk',
+  'net.uk',
+  'co.jp',
+  'ne.jp',
+  'or.jp',
+  'go.jp',
+  'ac.jp',
+  'ed.jp',
+  'gr.jp',
+  'com.hk',
+  'org.hk',
+  'edu.hk',
+  'gov.hk',
+  'net.hk',
+  'com.tw',
+  'org.tw',
+  'edu.tw',
+  'gov.tw',
+  'net.tw',
+  'com.mo',
+  'com.au',
+  'net.au',
+  'org.au',
+  'edu.au',
+  'gov.au',
+  'co.nz',
+  'org.nz',
+  'govt.nz',
+  'ac.nz',
+  'com.sg',
+  'org.sg',
+  'edu.sg',
+  'gov.sg',
+  'com.my',
+  'org.my',
+  'edu.my',
+  'gov.my',
+  'co.kr',
+  'or.kr',
+  'go.kr',
+  'ac.kr',
+  'co.in',
+  'org.in',
+  'gov.in',
+  'ac.in',
+  'co.id',
+  'or.id',
+  'ac.id',
+  'go.id',
+  'com.vn',
+  'org.vn',
+  'edu.vn',
+  'gov.vn',
+  'com.ph',
+  'org.ph',
+  'co.th',
+  'or.th',
+  'ac.th',
+  'go.th',
+  'com.br',
+  'org.br',
+  'gov.br',
+  'edu.br',
+  'com.mx',
+  'org.mx',
+  'gob.mx',
+  'edu.mx',
+  'com.ar',
+  'com.co',
+  'com.pe',
+  'com.tr',
+  'co.za',
+  'co.il',
+  'com.ua',
+  'com.pl',
+  'cc.cd',
+  'us.si',
+])
 
 const hasChromeTabs = () => typeof chrome !== 'undefined' && !!chrome.tabs
+const hasChromeTabGroups = () =>
+  hasChromeTabs() && typeof chrome.tabs.group === 'function' && !!chrome.tabGroups
 const hasChromeCommands = () => typeof chrome !== 'undefined' && !!chrome.commands
 const organizeTabsInFlight = new Map<string, Promise<BrowserTab[]>>()
+const groupTabsInFlight = new Map<string, Promise<BrowserTab[]>>()
 
 const domainCollator = new Intl.Collator(undefined, {
   numeric: true,
@@ -41,6 +145,36 @@ const isCollectableUrl = (url?: string) => {
   }
 
   return /^(https?:\/\/|file:\/\/)/i.test(url)
+}
+
+const isHttpUrl = (url?: string) => Boolean(url && /^https?:\/\//i.test(url))
+
+const isIpv6Hostname = (hostname: string) =>
+  hostname.includes(':') || (hostname.startsWith('[') && hostname.endsWith(']'))
+
+const isIpv4Hostname = (hostname: string) => {
+  const octets = hostname.split('.')
+  return (
+    octets.length === 4 &&
+    octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255)
+  )
+}
+
+const isUngroupedTab = (tab: chrome.tabs.Tab) => {
+  const noGroupId =
+    typeof chrome !== 'undefined' && typeof chrome.tabGroups?.TAB_GROUP_ID_NONE === 'number'
+      ? chrome.tabGroups.TAB_GROUP_ID_NONE
+      : -1
+  return typeof tab.groupId !== 'number' || tab.groupId === noGroupId || tab.groupId < 0
+}
+
+const getTabGroupColorForDomain = (domain: string): `${chrome.tabGroups.Color}` => {
+  let hash = 2_166_136_261
+  for (const character of domain) {
+    hash ^= character.codePointAt(0) ?? 0
+    hash = Math.imul(hash, 16_777_619)
+  }
+  return AUTO_TAB_GROUP_COLORS[(hash >>> 0) % AUTO_TAB_GROUP_COLORS.length]
 }
 
 const resolveTabQuery = (options?: OrganizeOpenTabsOptions): chrome.tabs.QueryInfo => {
@@ -100,6 +234,63 @@ const moveChromeTab = async (tabId: number, index: number): Promise<void> =>
     })
   })
 
+const queryTabGroups = async (
+  queryInfo: chrome.tabGroups.QueryInfo,
+): Promise<chrome.tabGroups.TabGroup[]> =>
+  new Promise((resolve, reject) => {
+    chrome.tabGroups.query(queryInfo, (groups) => {
+      const error = chrome.runtime?.lastError
+      if (error) {
+        reject(new Error(error.message))
+        return
+      }
+
+      resolve(groups)
+    })
+  })
+
+const groupChromeTabs = async (options: chrome.tabs.GroupOptions): Promise<number> =>
+  new Promise((resolve, reject) => {
+    chrome.tabs.group(options, (groupId) => {
+      const error = chrome.runtime?.lastError
+      if (error) {
+        reject(new Error(error.message))
+        return
+      }
+
+      resolve(groupId)
+    })
+  })
+
+const updateChromeTabGroup = async (
+  groupId: number,
+  updateProperties: chrome.tabGroups.UpdateProperties,
+): Promise<chrome.tabGroups.TabGroup | undefined> =>
+  new Promise((resolve, reject) => {
+    chrome.tabGroups.update(groupId, updateProperties, (group) => {
+      const error = chrome.runtime?.lastError
+      if (error) {
+        reject(new Error(error.message))
+        return
+      }
+
+      resolve(group)
+    })
+  })
+
+const ungroupChromeTabs = async (tabIds: [number, ...number[]]): Promise<void> =>
+  new Promise((resolve, reject) => {
+    chrome.tabs.ungroup(tabIds, () => {
+      const error = chrome.runtime?.lastError
+      if (error) {
+        reject(new Error(error.message))
+        return
+      }
+
+      resolve()
+    })
+  })
+
 const isCollectableTab = (tab: chrome.tabs.Tab, currentTabId: number | undefined, extensionBase: string) =>
   typeof tab.id === 'number' &&
   tab.id !== currentTabId &&
@@ -135,6 +326,14 @@ const getDomainSortKey = (url: string): DomainSortKey => {
       }
     }
 
+    if (isIpv6Hostname(hostname) || isIpv4Hostname(hostname)) {
+      return {
+        baseDomain: hostname,
+        secondLevelDomain: '',
+        thirdLevelDomain: '',
+      }
+    }
+
     const parts = hostname.split('.').filter(Boolean)
 
     if (parts.length <= 1) {
@@ -145,10 +344,15 @@ const getDomainSortKey = (url: string): DomainSortKey => {
       }
     }
 
+    const baseLabelCount =
+      parts.length >= 3 && MULTI_PART_PUBLIC_SUFFIXES.has(parts.slice(-2).join('.')) ? 3 : 2
+
     return {
-      baseDomain: parts.slice(-2).join('.'),
-      secondLevelDomain: parts.length >= 3 ? parts.slice(-3).join('.') : '',
-      thirdLevelDomain: parts.length >= 4 ? parts.slice(-4).join('.') : '',
+      baseDomain: parts.slice(-baseLabelCount).join('.'),
+      secondLevelDomain:
+        parts.length >= baseLabelCount + 1 ? parts.slice(-(baseLabelCount + 1)).join('.') : '',
+      thirdLevelDomain:
+        parts.length >= baseLabelCount + 2 ? parts.slice(-(baseLabelCount + 2)).join('.') : '',
     }
   } catch {
     return {
@@ -320,7 +524,148 @@ export function organizeOpenTabsByDomain(options?: OrganizeOpenTabsOptions): Pro
   return tracked
 }
 
-export async function getOrganizeTabsShortcut(): Promise<string> {
+export function groupOpenTabsByDomain(options?: OrganizeOpenTabsOptions): Promise<BrowserTab[]> {
+  if (!hasChromeTabs()) {
+    return Promise.resolve([])
+  }
+
+  const inFlightKey =
+    typeof options?.windowId === 'number'
+      ? `window:${options.windowId}`
+      : options?.lastFocusedWindow
+        ? 'lastFocused'
+        : 'current'
+  const existing = groupTabsInFlight.get(inFlightKey)
+  if (existing) {
+    return existing
+  }
+
+  const queryInfo = resolveTabQuery(options)
+  const shouldExcludeCurrentTab = typeof options?.windowId !== 'number' && !options?.lastFocusedWindow
+
+  if (!hasChromeTabGroups()) {
+    return getOpenTabs(queryInfo, shouldExcludeCurrentTab)
+  }
+
+  const run = (async () => {
+    const [tabs, currentTabId] = await Promise.all([
+      queryTabs(queryInfo),
+      shouldExcludeCurrentTab ? getCurrentTabId() : Promise.resolve(undefined),
+    ])
+    const sortedTabs = [...tabs].sort((left, right) => left.index - right.index)
+    if (sortedTabs.length === 0) {
+      return []
+    }
+
+    const extensionBase = chrome.runtime.getURL('')
+    const targetWindowId =
+      options?.windowId ?? sortedTabs.find((tab) => typeof tab.windowId === 'number')?.windowId
+
+    const leftmostIndexByGroupId = new Map<number, number>()
+    for (const tab of sortedTabs) {
+      if (typeof tab.groupId === 'number' && !isUngroupedTab(tab) && !leftmostIndexByGroupId.has(tab.groupId)) {
+        leftmostIndexByGroupId.set(tab.groupId, tab.index)
+      }
+    }
+
+    const existingGroups =
+      typeof targetWindowId === 'number' ? await queryTabGroups({ windowId: targetWindowId }) : []
+    const sortedExistingGroups = [...existingGroups].sort((left, right) => {
+      const leftIndex = leftmostIndexByGroupId.get(left.id) ?? Number.MAX_SAFE_INTEGER
+      const rightIndex = leftmostIndexByGroupId.get(right.id) ?? Number.MAX_SAFE_INTEGER
+      return leftIndex - rightIndex || left.id - right.id
+    })
+    const existingGroupByDomain = new Map<string, chrome.tabGroups.TabGroup>()
+    for (const group of sortedExistingGroups) {
+      const normalizedTitle = group.title?.trim().toLowerCase()
+      if (normalizedTitle && !existingGroupByDomain.has(normalizedTitle)) {
+        existingGroupByDomain.set(normalizedTitle, group)
+      }
+    }
+
+    const tabIdsByDomain = new Map<string, number[]>()
+    for (const tab of sortedTabs) {
+      if (
+        typeof tab.id !== 'number' ||
+        tab.id === currentTabId ||
+        tab.pinned ||
+        !isUngroupedTab(tab) ||
+        !isHttpUrl(tab.url) ||
+        isMytabPage(tab, extensionBase)
+      ) {
+        continue
+      }
+
+      const { baseDomain } = getDomainSortKey(tab.url as string)
+      if (!baseDomain) {
+        continue
+      }
+
+      const domainTabIds = tabIdsByDomain.get(baseDomain)
+      if (domainTabIds) {
+        domainTabIds.push(tab.id)
+      } else {
+        tabIdsByDomain.set(baseDomain, [tab.id])
+      }
+    }
+
+    let didGroupChange = false
+
+    for (const [baseDomain, tabIds] of tabIdsByDomain) {
+      if (tabIds.length === 0) {
+        continue
+      }
+
+      const nonEmptyTabIds = tabIds as [number, ...number[]]
+      const existingGroup = existingGroupByDomain.get(baseDomain)
+      if (existingGroup) {
+        await groupChromeTabs({
+          groupId: existingGroup.id,
+          tabIds: nonEmptyTabIds,
+        })
+        didGroupChange = true
+        continue
+      }
+
+      if (tabIds.length < MIN_AUTO_GROUP_TAB_COUNT) {
+        continue
+      }
+
+      const groupId = await groupChromeTabs(
+        typeof targetWindowId === 'number'
+          ? { tabIds: nonEmptyTabIds, createProperties: { windowId: targetWindowId } }
+          : { tabIds: nonEmptyTabIds },
+      )
+      await updateChromeTabGroup(groupId, {
+        title: baseDomain,
+        color: getTabGroupColorForDomain(baseDomain),
+        collapsed: false,
+      })
+      didGroupChange = true
+    }
+
+    if (!didGroupChange && typeof chrome.tabs.ungroup === 'function') {
+      const groupedTabIds = sortedTabs
+        .filter((tab) => typeof tab.id === 'number' && !isUngroupedTab(tab))
+        .map((tab) => tab.id as number)
+      if (groupedTabIds.length > 0) {
+        await ungroupChromeTabs(groupedTabIds as [number, ...number[]])
+      }
+    }
+
+    return getOpenTabs(queryInfo, shouldExcludeCurrentTab)
+  })()
+
+  const tracked = run.finally(() => {
+    if (groupTabsInFlight.get(inFlightKey) === tracked) {
+      groupTabsInFlight.delete(inFlightKey)
+    }
+  })
+  groupTabsInFlight.set(inFlightKey, tracked)
+  return tracked
+}
+
+async function getCommandShortcut(commandName: string): Promise<string> {
   if (!hasChromeCommands()) {
     return ''
   }
@@ -332,10 +677,18 @@ export async function getOrganizeTabsShortcut(): Promise<string> {
         return
       }
 
-      const command = commands.find((item) => item.name === ORGANIZE_OPEN_TABS_COMMAND)
+      const command = commands.find((item) => item.name === commandName)
       resolve(command?.shortcut?.trim() ?? '')
     })
   })
+}
+
+export function getOrganizeTabsShortcut(): Promise<string> {
+  return getCommandShortcut(ORGANIZE_OPEN_TABS_COMMAND)
+}
+
+export function getGroupTabsShortcut(): Promise<string> {
+  return getCommandShortcut(GROUP_OPEN_TABS_COMMAND)
 }
 
 export async function removeBrowserTab(tabId: number) {
