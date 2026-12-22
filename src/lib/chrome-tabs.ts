@@ -17,7 +17,18 @@ type DomainSortKey = {
   thirdLevelDomain: string
 }
 
+export const ORGANIZE_OPEN_TABS_COMMAND = 'organize-open-tabs'
+
+export type OrganizeOpenTabsOptions = {
+  windowId?: number
+  lastFocusedWindow?: boolean
+}
+
+const TAB_MOVE_DEBOUNCE_MS = 80
+
 const hasChromeTabs = () => typeof chrome !== 'undefined' && !!chrome.tabs
+const hasChromeCommands = () => typeof chrome !== 'undefined' && !!chrome.commands
+const organizeTabsInFlight = new Map<string, Promise<BrowserTab[]>>()
 
 const domainCollator = new Intl.Collator(undefined, {
   numeric: true,
@@ -32,14 +43,28 @@ const isCollectableUrl = (url?: string) => {
   return /^(https?:\/\/|file:\/\/)/i.test(url)
 }
 
-const queryTabs = async (): Promise<chrome.tabs.Tab[]> =>
+const resolveTabQuery = (options?: OrganizeOpenTabsOptions): chrome.tabs.QueryInfo => {
+  if (typeof options?.windowId === 'number') {
+    return { windowId: options.windowId }
+  }
+
+  if (options?.lastFocusedWindow) {
+    return { lastFocusedWindow: true }
+  }
+
+  return { currentWindow: true }
+}
+
+const queryTabs = async (
+  queryInfo: chrome.tabs.QueryInfo = { currentWindow: true },
+): Promise<chrome.tabs.Tab[]> =>
   new Promise((resolve) => {
     if (!hasChromeTabs()) {
       resolve([])
       return
     }
 
-    chrome.tabs.query({ currentWindow: true }, (tabs) => resolve(tabs))
+    chrome.tabs.query(queryInfo, (tabs) => resolve(tabs))
   })
 
 const getCurrentTabId = async (): Promise<number | undefined> =>
@@ -79,7 +104,7 @@ const isCollectableTab = (tab: chrome.tabs.Tab, currentTabId: number | undefined
   typeof tab.id === 'number' &&
   tab.id !== currentTabId &&
   isCollectableUrl(tab.url) &&
-  !(tab.url?.startsWith(extensionBase) ?? false)
+  !isMytabPage(tab, extensionBase)
 
 const toBrowserTab = (tab: chrome.tabs.Tab): BrowserTab => ({
   id: tab.id as number,
@@ -91,7 +116,7 @@ const toBrowserTab = (tab: chrome.tabs.Tab): BrowserTab => ({
 
 const isNewTabUrl = (url?: string) => url === 'chrome://newtab/'
 
-const isMytabPage = (tab: chrome.tabs.Tab, extensionBase: string) =>
+export const isMytabPage = (tab: chrome.tabs.Tab, extensionBase: string) =>
   tab.url?.startsWith(extensionBase) ||
   tab.pendingUrl?.startsWith(extensionBase) ||
   isNewTabUrl(tab.url) ||
@@ -195,12 +220,18 @@ async function moveTabsToOrder(originalTabs: chrome.tabs.Tab[], orderedTabs: chr
   }
 }
 
-export async function getOpenTabs(): Promise<BrowserTab[]> {
+export async function getOpenTabs(
+  queryInfo: chrome.tabs.QueryInfo = { currentWindow: true },
+  excludeCurrentTab = true,
+): Promise<BrowserTab[]> {
   if (!hasChromeTabs()) {
     return []
   }
 
-  const [tabs, currentTabId] = await Promise.all([queryTabs(), getCurrentTabId()])
+  const [tabs, currentTabId] = await Promise.all([
+    queryTabs(queryInfo),
+    excludeCurrentTab ? getCurrentTabId() : Promise.resolve(undefined),
+  ])
   const extensionBase = chrome.runtime.getURL('')
 
   return tabs
@@ -239,27 +270,72 @@ export async function closeOtherMytabPages(): Promise<void> {
   }
 }
 
-export async function organizeOpenTabsByDomain(): Promise<BrowserTab[]> {
+export function organizeOpenTabsByDomain(options?: OrganizeOpenTabsOptions): Promise<BrowserTab[]> {
   if (!hasChromeTabs()) {
-    return []
+    return Promise.resolve([])
   }
 
-  const [tabs, currentTabId] = await Promise.all([queryTabs(), getCurrentTabId()])
-  const extensionBase = chrome.runtime.getURL('')
-  const sortedTabs = tabs.sort((left, right) => left.index - right.index)
-  const pinnedTabs = sortedTabs.filter((tab) => tab.pinned)
-  const unpinnedTabs = sortedTabs.filter((tab) => !tab.pinned)
+  const inFlightKey =
+    typeof options?.windowId === 'number'
+      ? `window:${options.windowId}`
+      : options?.lastFocusedWindow
+        ? 'lastFocused'
+        : 'current'
+  const existing = organizeTabsInFlight.get(inFlightKey)
+  if (existing) {
+    return existing
+  }
 
-  await moveTabsToOrder(
-    pinnedTabs,
-    organizeTabPartitionByDomain(pinnedTabs, currentTabId, extensionBase),
-  )
-  await moveTabsToOrder(
-    unpinnedTabs,
-    organizeTabPartitionByDomain(unpinnedTabs, currentTabId, extensionBase),
-  )
+  const queryInfo = resolveTabQuery(options)
+  const shouldExcludeCurrentTab = typeof options?.windowId !== 'number' && !options?.lastFocusedWindow
 
-  return getOpenTabs()
+  const run = (async () => {
+    const [tabs, currentTabId] = await Promise.all([
+      queryTabs(queryInfo),
+      shouldExcludeCurrentTab ? getCurrentTabId() : Promise.resolve(undefined),
+    ])
+    const extensionBase = chrome.runtime.getURL('')
+    const sortedTabs = tabs.sort((left, right) => left.index - right.index)
+    const pinnedTabs = sortedTabs.filter((tab) => tab.pinned)
+    const unpinnedTabs = sortedTabs.filter((tab) => !tab.pinned)
+
+    await moveTabsToOrder(
+      pinnedTabs,
+      organizeTabPartitionByDomain(pinnedTabs, currentTabId, extensionBase),
+    )
+    await moveTabsToOrder(
+      unpinnedTabs,
+      organizeTabPartitionByDomain(unpinnedTabs, currentTabId, extensionBase),
+    )
+
+    return getOpenTabs(queryInfo, shouldExcludeCurrentTab)
+  })()
+
+  const tracked = run.finally(() => {
+    if (organizeTabsInFlight.get(inFlightKey) === tracked) {
+      organizeTabsInFlight.delete(inFlightKey)
+    }
+  })
+  organizeTabsInFlight.set(inFlightKey, tracked)
+  return tracked
+}
+
+export async function getOrganizeTabsShortcut(): Promise<string> {
+  if (!hasChromeCommands()) {
+    return ''
+  }
+
+  return new Promise((resolve) => {
+    chrome.commands.getAll((commands) => {
+      if (chrome.runtime?.lastError) {
+        resolve('')
+        return
+      }
+
+      const command = commands.find((item) => item.name === ORGANIZE_OPEN_TABS_COMMAND)
+      resolve(command?.shortcut?.trim() ?? '')
+    })
+  })
 }
 
 export async function removeBrowserTab(tabId: number) {
@@ -283,6 +359,19 @@ export function subscribeToTabChanges(onChange: () => void) {
     return () => undefined
   }
 
+  let moveTimer: ReturnType<typeof setTimeout> | null = null
+
+  const scheduleMovedRefresh = () => {
+    if (moveTimer !== null) {
+      clearTimeout(moveTimer)
+    }
+
+    moveTimer = setTimeout(() => {
+      moveTimer = null
+      onChange()
+    }, TAB_MOVE_DEBOUNCE_MS)
+  }
+
   const handleUpdated = (
     _: number,
     changeInfo: chrome.tabs.OnUpdatedInfo,
@@ -296,12 +385,19 @@ export function subscribeToTabChanges(onChange: () => void) {
   chrome.tabs.onCreated.addListener(onChange)
   chrome.tabs.onRemoved.addListener(onChange)
   chrome.tabs.onActivated.addListener(onChange)
+  chrome.tabs.onMoved.addListener(scheduleMovedRefresh)
   chrome.tabs.onUpdated.addListener(handleUpdated)
 
   return () => {
+    if (moveTimer !== null) {
+      clearTimeout(moveTimer)
+      moveTimer = null
+    }
+
     chrome.tabs.onCreated.removeListener(onChange)
     chrome.tabs.onRemoved.removeListener(onChange)
     chrome.tabs.onActivated.removeListener(onChange)
+    chrome.tabs.onMoved.removeListener(scheduleMovedRefresh)
     chrome.tabs.onUpdated.removeListener(handleUpdated)
   }
 }

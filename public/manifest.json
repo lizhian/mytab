@@ -6,7 +6,17 @@
   "permissions": ["tabs", "storage", "bookmarks", "favicon"],
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "commands": {
+    "organize-open-tabs": {
+      "suggested_key": {
+        "default": "Alt+Shift+O",
+        "mac": "Alt+Shift+O"
+      },
+      "description": "按域名整理当前窗口标签"
+    }
   },
   "chrome_url_overrides": {
     "newtab": "index.html"

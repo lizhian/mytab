@@ -152,6 +152,7 @@ import {
 } from './lib/gitlab'
 import {
   getOpenTabs,
+  getOrganizeTabsShortcut,
   organizeOpenTabsByDomain,
   openUrlsInBackground,
   removeBrowserTab,
@@ -356,6 +357,7 @@ function App() {
   const [uiSettings, setUiSettings] = useState<UiSettings>(defaultUiSettings)
   const [s3Operation, setS3Operation] = useState<'backup' | 'github-types-backup' | 'pull' | 'push' | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
+  const [organizeTabsShortcut, setOrganizeTabsShortcut] = useState('')
   const hasLoadedRef = useRef(false)
   const isS3SyncingRef = useRef(false)
   const githubRequestIdRef = useRef(0)
@@ -2304,10 +2306,33 @@ function App() {
     })
   }
 
-  const handleOrganizeOpenTabs = async () => {
-    const tabs = await organizeOpenTabsByDomain()
-    setBrowserTabs(tabs)
-  }
+  const handleOrganizeOpenTabs = useCallback(async () => {
+    try {
+      const tabs = await organizeOpenTabsByDomain()
+      setBrowserTabs(tabs)
+    } catch {
+      showToast('整理标签失败')
+    }
+  }, [showToast])
+
+  useEffect(() => {
+    let isMounted = true
+
+    const refreshShortcut = async () => {
+      const shortcut = await getOrganizeTabsShortcut()
+      if (isMounted) {
+        setOrganizeTabsShortcut(shortcut)
+      }
+    }
+
+    void refreshShortcut()
+    window.addEventListener('focus', refreshShortcut)
+
+    return () => {
+      isMounted = false
+      window.removeEventListener('focus', refreshShortcut)
+    }
+  }, [])
 
   const handleRenameSpace = async (spaceId: string, name: string) => {
     const trimmed = name.trim()
@@ -2942,6 +2967,7 @@ function App() {
                 <PlainIconButton
                   ariaLabel="整理当前标签"
                   disabled={browserTabs.length === 0}
+                  title={organizeTabsShortcut ? `整理当前标签 (${organizeTabsShortcut})` : '整理当前标签'}
                   onClick={() => void handleOrganizeOpenTabs()}
                 >
                   <ListFilter className="size-4" />
@@ -4946,17 +4972,20 @@ function PlainIconButton({
   children,
   disabled = false,
   onClick,
+  title,
 }: {
   ariaLabel: string
   children: ReactNode
   disabled?: boolean
   onClick: () => void
+  title?: string
 }) {
   return (
     <button
       type="button"
       aria-label={ariaLabel}
       disabled={disabled}
+      title={title}
       onClick={onClick}
       className={clsx(
         'inline-flex size-7 items-center justify-center rounded-md text-[var(--muted)] transition-[color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
