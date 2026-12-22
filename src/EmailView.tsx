@@ -18,7 +18,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from 'react'
 import {
   extractSafeEmailAnchor,
@@ -38,31 +37,7 @@ import {
   type EmailSettingsDraft,
   type InboxEmailsData,
 } from './lib/email'
-
-let minuteClock = Date.now()
-let minuteClockInterval: number | undefined
-const minuteClockListeners = new Set<() => void>()
-
-function subscribeToMinuteClock(listener: () => void) {
-  minuteClockListeners.add(listener)
-  if (minuteClockListeners.size === 1) {
-    minuteClock = Date.now()
-    minuteClockInterval = window.setInterval(() => {
-      minuteClock = Date.now()
-      minuteClockListeners.forEach((clockListener) => clockListener())
-    }, 60_000)
-  }
-
-  return () => {
-    minuteClockListeners.delete(listener)
-    if (minuteClockListeners.size === 0 && minuteClockInterval !== undefined) {
-      window.clearInterval(minuteClockInterval)
-      minuteClockInterval = undefined
-    }
-  }
-}
-
-const getMinuteClock = () => minuteClock
+import { formatExactTime, formatRelativeTime, useMinuteClock } from './lib/inbox-time'
 
 type ReadSyncState = 'idle' | 'already-read' | 'marking' | 'marked' | 'error'
 
@@ -72,7 +47,6 @@ type PendingExternalLink = {
 }
 
 const DANGEROUS_HTML_TAGS = 'script, iframe, object, embed, form, base, meta, link, applet, audio, video, svg'
-const exactTimeFormatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 const DEFAULT_LIST_RATIO = 36
 const MIN_LIST_RATIO = 15
 const MAX_LIST_RATIO = 75
@@ -115,7 +89,7 @@ export function EmailInboxView({
   const searchInputId = useId()
   const listPaneId = useId()
   const detailMetaId = useId()
-  const now = useSyncExternalStore(subscribeToMinuteClock, getMinuteClock, getMinuteClock)
+  const now = useMinuteClock()
   const detailRequestIdRef = useRef(0)
   const detailAbortRef = useRef<AbortController | null>(null)
   const frameCleanupRef = useRef<(() => void) | null>(null)
@@ -1398,28 +1372,6 @@ function hasDifferentOrigin(draftBaseUrl: string, currentBaseUrl: string): boole
   } catch {
     return false
   }
-}
-
-function formatExactTime(date: string): string {
-  const timestamp = Date.parse(date)
-  if (!Number.isFinite(timestamp)) {
-    return date
-  }
-  return exactTimeFormatter.format(new Date(timestamp))
-}
-
-function formatRelativeTime(date: string, now: number): string {
-  const timestamp = Date.parse(date)
-  if (!Number.isFinite(timestamp)) {
-    return '-'
-  }
-  const elapsedSeconds = Math.max(0, Math.floor((now - timestamp) / 1000))
-  if (elapsedSeconds < 60) return '刚刚'
-  if (elapsedSeconds < 3_600) return `${Math.floor(elapsedSeconds / 60)}分前`
-  if (elapsedSeconds < 86_400) return `${Math.floor(elapsedSeconds / 3_600)}小时前`
-  if (elapsedSeconds < 2_592_000) return `${Math.floor(elapsedSeconds / 86_400)}天前`
-  if (elapsedSeconds < 31_536_000) return `${Math.floor(elapsedSeconds / 2_592_000)}月前`
-  return `${Math.floor(elapsedSeconds / 31_536_000)}年前`
 }
 
 function formatByteSize(bytes: number): string {

@@ -25,9 +25,11 @@ test('UI settings persist the last active content and keep old settings compatib
     }))
     const legacySettings = await loadUiSettings()
     assert.equal(legacySettings.activeContent, 'workspace')
+    assert.equal(legacySettings.zentaoAssignedToMeOnly, true)
     assert.deepEqual(legacySettings.githubStarredSort, { field: 'starredAt', direction: 'desc' })
 
     await saveUiSettings({
+      ...legacySettings,
       activeContent: 'github-stars',
       fallbackEmoji: true,
       frequentSort: false,
@@ -64,6 +66,13 @@ test('UI settings persist the last active content and keep old settings compatib
     const emailSettings = { ...gitlabSettings, activeContent: 'email' as const }
     await saveUiSettings(emailSettings)
     assert.deepEqual(await loadUiSettings(), emailSettings)
+
+    await saveUiSettings({ ...savedSettings, activeContent: 'zentao', zentaoAssignedToMeOnly: false })
+    const zentaoSettings = await loadUiSettings()
+    assert.equal(zentaoSettings.activeContent, 'zentao')
+    assert.equal(zentaoSettings.zentaoAssignedToMeOnly, false)
+    await saveUiSettings({ ...zentaoSettings, zentaoAssignedToMeOnly: true })
+    assert.equal((await loadUiSettings()).zentaoAssignedToMeOnly, true)
   } finally {
     if (originalWindow) {
       Object.defineProperty(globalThis, 'window', originalWindow)

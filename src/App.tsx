@@ -25,6 +25,7 @@ import { CSS } from '@dnd-kit/utilities'
 import clsx from 'clsx'
 import {
   ArrowDownWideNarrow,
+  Bug,
   ChevronDown,
   CircleAlert,
   CloudDownload,
@@ -61,6 +62,7 @@ import { EmailInboxView, EmailSettingsPanel } from './EmailView'
 import { GithubRepositoryView, GithubSettingsPanel } from './GithubView'
 import { GitlabProjectView, GitlabSettingsPanel } from './GitlabView'
 import { SwitchIndicator } from './SwitchIndicator'
+import { ZentaoBugView, ZentaoSettingsPanel } from './ZentaoView'
 import {
   clearEmailSettings,
   defaultEmailSettings,
@@ -215,6 +217,20 @@ import {
   type S3SyncConfig,
   type S3SyncSettings,
 } from './lib/s3-sync'
+import {
+  clearZentaoSettings,
+  defaultZentaoSettings,
+  fetchZentaoBugs,
+  isZentaoConfigured,
+  loadZentaoSettings,
+  requestZentaoHostPermission,
+  resolveZentaoSettingsDraft,
+  saveZentaoSettings,
+  ZentaoConnectionError,
+  type ZentaoBug,
+  type ZentaoSettings,
+  type ZentaoSettingsDraft,
+} from './lib/zentao'
 import type {
   Bookmark,
   BookmarkDraft,
@@ -357,6 +373,11 @@ function App() {
   const [emailError, setEmailError] = useState<string | null>(null)
   const [isEmailLoading, setIsEmailLoading] = useState(false)
   const [isEmailSettingsBusy, setIsEmailSettingsBusy] = useState(false)
+  const [zentaoSettings, setZentaoSettings] = useState<ZentaoSettings>(defaultZentaoSettings)
+  const [zentaoBugs, setZentaoBugs] = useState<ZentaoBug[] | null>(null)
+  const [zentaoError, setZentaoError] = useState<string | null>(null)
+  const [isZentaoLoading, setIsZentaoLoading] = useState(false)
+  const [isZentaoSettingsBusy, setIsZentaoSettingsBusy] = useState(false)
   const [uiSettings, setUiSettings] = useState<UiSettings>(defaultUiSettings)
   const [s3Operation, setS3Operation] = useState<'backup' | 'github-types-backup' | 'pull' | 'push' | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
@@ -391,6 +412,8 @@ function App() {
   const emailReadMutationSeqRef = useRef(0)
   const emailReadSeqByMessageIdRef = useRef(new Map<string, number>())
   const emailSettingsOpIdRef = useRef(0)
+  const zentaoRefreshRef = useRef<AbortController | null>(null)
+  const zentaoSettingsOpIdRef = useRef(0)
   const backupFileInputRef = useRef<HTMLInputElement | null>(null)
   const githubRepositoryTypeFileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -420,6 +443,10 @@ function App() {
   }, [])
 
   const activeContent = uiSettings.activeContent
+  const visibleZentaoBugs = useMemo(
+    () => uiSettings.zentaoAssignedToMeOnly && zentaoBugs ? zentaoBugs.filter(bug => bug.assignedToMe) : zentaoBugs,
+    [uiSettings.zentaoAssignedToMeOnly, zentaoBugs],
+  )
   const isGithubActive = isGithubContentView(activeContent)
   const updateActiveContent = useCallback((activeContent: UiSettings['activeContent']) => {
     setUiSettings((current) => {
@@ -734,6 +761,92 @@ function App() {
     updateActiveContent('email')
     void loadInboxEmailData(emailSettingsRef.current)
   }, [loadInboxEmailData, updateActiveContent])
+
+  const loadZentaoBugData = useCallback(async (silent = false) => {
+    if (zentaoRefreshRef.current) return
+    const controller = new AbortController()
+    zentaoRefreshRef.current = controller
+    setIsZentaoLoading(true)
+    setZentaoError(null)
+    try {
+      const bugs = await fetchZentaoBugs(zentaoSettings, controller.signal)
+      if (!controller.signal.aborted) setZentaoBugs(bugs)
+    } catch (error) {
+      if (!controller.signal.aborted && !silent && !(error instanceof ZentaoConnectionError)) {
+        setZentaoError(error instanceof Error ? error.message : '禅道 Bug 加载失败')
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        zentaoRefreshRef.current = null
+        setIsZentaoLoading(false)
+      }
+    }
+  }, [zentaoSettings])
+
+  const handleSaveZentaoSettings = useCallback(async (draft: ZentaoSettingsDraft) => {
+    const resolved = resolveZentaoSettingsDraft(draft, zentaoSettings)
+    const opId = ++zentaoSettingsOpIdRef.current
+    setIsZentaoSettingsBusy(true)
+
+    try {
+      await requestZentaoHostPermission(resolved.baseUrl)
+      if (zentaoSettingsOpIdRef.current !== opId) {
+        return
+      }
+      const bugs = await fetchZentaoBugs(resolved)
+      if (zentaoSettingsOpIdRef.current !== opId) {
+        return
+      }
+      await saveZentaoSettings(resolved)
+      if (zentaoSettingsOpIdRef.current !== opId) {
+        return
+      }
+      zentaoRefreshRef.current?.abort()
+      zentaoRefreshRef.current = null
+      setZentaoSettings(resolved)
+      setZentaoBugs(bugs)
+      setZentaoError(null)
+      setIsZentaoLoading(false)
+    } finally {
+      if (zentaoSettingsOpIdRef.current === opId) {
+        setIsZentaoSettingsBusy(false)
+      }
+    }
+  }, [zentaoSettings])
+
+  const handleRemoveZentaoSettings = useCallback(async () => {
+    const opId = ++zentaoSettingsOpIdRef.current
+    setIsZentaoSettingsBusy(true)
+    try {
+      await clearZentaoSettings()
+      if (zentaoSettingsOpIdRef.current !== opId) {
+        return
+      }
+      zentaoRefreshRef.current?.abort()
+      zentaoRefreshRef.current = null
+      setZentaoSettings(defaultZentaoSettings())
+      setZentaoBugs(null)
+      setZentaoError(null)
+      setIsZentaoLoading(false)
+      setUiSettings((current) => {
+        if (current.activeContent !== 'zentao') {
+          return current
+        }
+        const nextSettings = { ...current, activeContent: 'workspace' as const }
+        void saveUiSettings(nextSettings).catch(() => showToast('默认空间保存失败'))
+        return nextSettings
+      })
+    } finally {
+      if (zentaoSettingsOpIdRef.current === opId) {
+        setIsZentaoSettingsBusy(false)
+      }
+    }
+  }, [showToast])
+
+  const handleSelectZentao = useCallback(() => {
+    updateActiveContent('zentao')
+    void loadZentaoBugData()
+  }, [loadZentaoBugData, updateActiveContent])
 
   const handleMarkEmailRead = useCallback(async (
     messageId: string,
@@ -1128,6 +1241,15 @@ function App() {
     })
   }, [showToast, uiSettings])
 
+  const updateZentaoAssignedToMeOnly = useCallback((zentaoAssignedToMeOnly: boolean) => {
+    const nextSettings = { ...uiSettings, zentaoAssignedToMeOnly }
+    setUiSettings(nextSettings)
+    void saveUiSettings(nextSettings).catch(() => {
+      setUiSettings((current) => ({ ...current, zentaoAssignedToMeOnly: uiSettings.zentaoAssignedToMeOnly }))
+      showToast('禅道筛选设置保存失败')
+    })
+  }, [showToast, uiSettings])
+
   const updateGithubStarredSort = useCallback((githubStarredSort: GithubStarredSort) => {
     setUiSettings((current) => {
       const nextSettings = { ...current, githubStarredSort }
@@ -1451,7 +1573,7 @@ function App() {
 
     const bootstrap = async () => {
       try {
-        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypePreferences, savedGithubRepositoryTypes, savedGitlabConfigs, cachedGitlabData, savedEmailSettings] = await Promise.all([
+        const [savedState, liveTabs, savedS3SyncSettings, savedUiSettings, savedGithubSettings, cachedGithubData, savedGithubStarHistory, savedGithubRepositoryTypePreferences, savedGithubRepositoryTypes, savedGitlabConfigs, cachedGitlabData, savedEmailSettings, savedZentaoSettings] = await Promise.all([
           loadState(),
           getOpenTabs(),
           loadS3SyncSettings(),
@@ -1464,6 +1586,7 @@ function App() {
           loadGitlabConfigs(),
           loadGitlabProjectCaches(),
           loadEmailSettings(),
+          loadZentaoSettings(),
         ])
 
         if (!isMounted) {
@@ -1480,6 +1603,7 @@ function App() {
           (isGithubContentView(savedUiSettings.activeContent) && !savedGithubSettings.token)
           || (savedUiSettings.activeContent === 'gitlab' && !hasSelectedGitlabConfig)
           || (savedUiSettings.activeContent === 'email' && !isEmailConfigured(savedEmailSettings))
+          || (savedUiSettings.activeContent === 'zentao' && !isZentaoConfigured(savedZentaoSettings))
         )
           ? { ...savedUiSettings, activeContent: 'workspace' as const, activeGitlabConfigId: undefined }
           : savedUiSettings
@@ -1499,6 +1623,7 @@ function App() {
         ))
         emailSettingsRef.current = savedEmailSettings
         setEmailSettings(savedEmailSettings)
+        setZentaoSettings(savedZentaoSettings)
         if (
           savedGithubSettings.token
           && cachedGithubData
@@ -1564,6 +1689,23 @@ function App() {
     }
     void loadInboxEmailData(emailSettings)
   }, [emailSettings, isReady, loadInboxEmailData, uiSettings.activeContent])
+
+  useEffect(() => {
+    if (!isReady || !isZentaoConfigured(zentaoSettings)) return
+    // The badge and list use the same authenticated, multi-product request.
+    const timer = setInterval(() => void loadZentaoBugData(true), 60_000)
+    return () => {
+      clearInterval(timer)
+      zentaoRefreshRef.current?.abort()
+      zentaoRefreshRef.current = null
+    }
+  }, [isReady, loadZentaoBugData, zentaoSettings])
+
+  useEffect(() => {
+    if (isReady && isZentaoConfigured(zentaoSettings) && zentaoBugs === null) {
+      void loadZentaoBugData(true)
+    }
+  }, [isReady, loadZentaoBugData, zentaoBugs, zentaoSettings])
 
   useEffect(() => {
     if (!workspace || !hasLoadedRef.current) {
@@ -2696,7 +2838,7 @@ function App() {
                     />
                   ))}
                 </SortableContext>
-                {githubSettings.token || gitlabConfigs.length > 0 || isEmailConfigured(emailSettings) ? (
+                {githubSettings.token || gitlabConfigs.length > 0 || isEmailConfigured(emailSettings) || isZentaoConfigured(zentaoSettings) ? (
                   <div className="mt-2 border-t border-black/6 pt-2">
                     {githubSettings.token ? (
                       <>
@@ -2777,6 +2919,27 @@ function App() {
                         ) : null}
                       </button>
                     ) : null}
+                    {isZentaoConfigured(zentaoSettings) ? (
+                      <button
+                        type="button"
+                        aria-current={activeContent === 'zentao' ? 'page' : undefined}
+                        onClick={handleSelectZentao}
+                        className={clsx(
+                          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                          activeContent === 'zentao'
+                            ? 'bg-[var(--nav-active)] text-[var(--text-strong)]'
+                            : 'text-[var(--muted)] hover:bg-[var(--nav-hover)] hover:text-[var(--text-strong)]',
+                        )}
+                      >
+                        <Bug className="size-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">禅道</span>
+                        {visibleZentaoBugs && visibleZentaoBugs.length > 0 ? (
+                          <span className="ml-auto shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--accent)] [font-variant-numeric:tabular-nums]">
+                            {visibleZentaoBugs.length > 99 ? '99+' : visibleZentaoBugs.length}
+                          </span>
+                        ) : null}
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -2821,10 +2984,23 @@ function App() {
                 onRefresh={() => void loadInboxEmailData(emailSettings)}
                 settings={emailSettings}
               />
+            ) : activeContent === 'zentao' && isZentaoConfigured(zentaoSettings) ? (
+              <ZentaoBugView
+                key={`${zentaoSettings.baseUrl}\0${zentaoSettings.account}\0${zentaoSettings.productIds}`}
+                bugs={visibleZentaoBugs}
+                assignedToMeOnly={uiSettings.zentaoAssignedToMeOnly}
+                onAssignedToMeOnlyChange={updateZentaoAssignedToMeOnly}
+                error={zentaoError}
+                isLoading={isZentaoLoading}
+                onRefresh={() => void loadZentaoBugData()}
+                settings={zentaoSettings}
+              />
             ) : activeContent === 'settings' ? (
               <SettingsView
                 emailSettings={emailSettings}
                 isEmailSettingsBusy={isEmailSettingsBusy}
+                zentaoSettings={zentaoSettings}
+                isZentaoSettingsBusy={isZentaoSettingsBusy}
                 fallbackEmojiEnabled={uiSettings.fallbackEmoji}
                 frequentSortEnabled={uiSettings.frequentSort}
                 githubRepositoryTypes={githubRepositoryTypes}
@@ -2848,12 +3024,14 @@ function App() {
                 onPushLocalToS3={() => void pushLocalToS3()}
                 onRemoveEmailSettings={handleRemoveEmailSettings}
                 onRemoveGithubSettings={handleRemoveGithubSettings}
+                onRemoveZentaoSettings={handleRemoveZentaoSettings}
                 onRunS3Backup={() => void performS3Backup()}
                 onRunGithubRepositoryTypeS3Backup={() => void performGithubRepositoryTypeS3Backup()}
                 onSaveEmailSettings={handleSaveEmailSettings}
                 onSaveGithubSettings={handleSaveGithubSettings}
                 onSaveGitlabConfig={handleSaveGitlabConfig}
                 onSaveS3SyncSettings={handleSaveS3SyncSettings}
+                onSaveZentaoSettings={handleSaveZentaoSettings}
                 onSyncGithubLists={() => void handleRequestGithubUserListSync()}
                 s3Operation={s3Operation}
                 s3SyncSettings={s3SyncSettings}
@@ -3247,6 +3425,7 @@ function SettingsView({
   isGithubListSyncing,
   isS3Busy,
   isS3Configured,
+  isZentaoSettingsBusy,
   onAddGithubRepositoryType,
   onDeleteGithubRepositoryType,
   onDeleteGitlabConfig,
@@ -3261,15 +3440,18 @@ function SettingsView({
   onPushLocalToS3,
   onRemoveEmailSettings,
   onRemoveGithubSettings,
+  onRemoveZentaoSettings,
   onRunS3Backup,
   onRunGithubRepositoryTypeS3Backup,
   onSaveEmailSettings,
   onSaveGithubSettings,
   onSaveGitlabConfig,
   onSaveS3SyncSettings,
+  onSaveZentaoSettings,
   onSyncGithubLists,
   s3Operation,
   s3SyncSettings,
+  zentaoSettings,
 }: {
   emailSettings: EmailSettings
   fallbackEmojiEnabled: boolean
@@ -3281,6 +3463,7 @@ function SettingsView({
   isGithubListSyncing: boolean
   isS3Busy: boolean
   isS3Configured: boolean
+  isZentaoSettingsBusy: boolean
   onAddGithubRepositoryType: (name: string) => Promise<void>
   onDeleteGithubRepositoryType: (typeKey: string) => void
   onDeleteGitlabConfig: (configId: string) => Promise<void>
@@ -3295,15 +3478,18 @@ function SettingsView({
   onPushLocalToS3: () => void
   onRemoveEmailSettings: () => Promise<void>
   onRemoveGithubSettings: () => Promise<void>
+  onRemoveZentaoSettings: () => Promise<void>
   onRunS3Backup: () => void
   onRunGithubRepositoryTypeS3Backup: () => void
   onSaveEmailSettings: (draft: EmailSettingsDraft) => Promise<void>
   onSaveGithubSettings: (token: string) => Promise<void>
   onSaveGitlabConfig: (draft: GitlabConfigDraft) => Promise<void>
   onSaveS3SyncSettings: (config: S3SyncConfig, enabled: boolean) => Promise<void>
+  onSaveZentaoSettings: (draft: ZentaoSettingsDraft) => Promise<void>
   onSyncGithubLists: () => void
   s3Operation: 'backup' | 'github-types-backup' | 'pull' | 'push' | null
   s3SyncSettings: S3SyncSettings
+  zentaoSettings: ZentaoSettings
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -3311,7 +3497,7 @@ function SettingsView({
         <div className="flex min-h-8 items-center gap-2.5">
           <h2 className="text-[18px] font-semibold text-[var(--text-strong)]">设置</h2>
           <div className="rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)]">
-            5 组 / {15 + gitlabConfigs.length} 项
+            6 组 / {16 + gitlabConfigs.length} 项
           </div>
         </div>
       </header>
@@ -3415,6 +3601,16 @@ function SettingsView({
               settings={emailSettings}
               onRemove={onRemoveEmailSettings}
               onSave={onSaveEmailSettings}
+            />
+          </SettingsSection>
+
+          <SettingsSection count={1} title="禅道" toneKey="settings-zentao">
+            <ZentaoSettingsPanel
+              key={`${zentaoSettings.baseUrl}\0${zentaoSettings.account}\0${zentaoSettings.productIds}`}
+              isBusy={isZentaoSettingsBusy}
+              settings={zentaoSettings}
+              onRemove={onRemoveZentaoSettings}
+              onSave={onSaveZentaoSettings}
             />
           </SettingsSection>
 

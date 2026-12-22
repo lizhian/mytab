@@ -14,10 +14,11 @@ const CLICK_STATS_KEY = 'mytab.clickStats.v1'
 const SYNC_ROOT_TITLE = 'mytab'
 
 export type UiSettings = {
-  activeContent: 'workspace' | 'github-stars' | 'github-repos' | 'gitlab' | 'email' | 'settings'
+  activeContent: 'workspace' | 'github-stars' | 'github-repos' | 'gitlab' | 'email' | 'zentao' | 'settings'
   activeGitlabConfigId?: string
   fallbackEmoji: boolean
   frequentSort: boolean
+  zentaoAssignedToMeOnly: boolean
   githubStarredSort: GithubStarredSort
 }
 
@@ -30,6 +31,7 @@ export const defaultUiSettings: UiSettings = {
   activeContent: 'workspace',
   fallbackEmoji: false,
   frequentSort: false,
+  zentaoAssignedToMeOnly: true,
   githubStarredSort: { field: 'starredAt', direction: 'desc' },
 }
 
@@ -126,6 +128,7 @@ export async function loadUiSettings(): Promise<UiSettings> {
         || activeContent === 'github-repos'
         || activeContent === 'gitlab'
         || activeContent === 'email'
+        || activeContent === 'zentao'
         || activeContent === 'settings'
           ? activeContent
           : 'workspace',
@@ -141,6 +144,10 @@ export async function loadUiSettings(): Promise<UiSettings> {
         isRecord(stored) && typeof stored.frequentSort === 'boolean' ?
           stored.frequentSort
         : defaultUiSettings.frequentSort,
+      zentaoAssignedToMeOnly:
+        isRecord(stored) && typeof stored.zentaoAssignedToMeOnly === 'boolean' ?
+          stored.zentaoAssignedToMeOnly
+        : defaultUiSettings.zentaoAssignedToMeOnly,
       githubStarredSort: parseGithubStarredSort(
         isRecord(stored) ? stored.githubStarredSort : undefined,
       ),
