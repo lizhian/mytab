@@ -1,5 +1,6 @@
 import { md5 } from 'js-md5'
 
+const RESOLVED_LIMIT = 500
 const ZENTAO_SETTINGS_KEY = 'mytab.zentaoSettings.v1'
 
 type ZentaoConnection = {
@@ -20,6 +21,7 @@ export type ZentaoBug = {
   title: string
   priority: number
   openedDate: string
+  resolvedDate?: string
   url: string
 }
 
@@ -149,16 +151,22 @@ async function login({ baseUrl, account, passwordHash }: ZentaoSettings, signal?
   return { query, account: user.account }
 }
 
-export async function fetchZentaoBugs(settings: ZentaoSettings, signal?: AbortSignal): Promise<ZentaoBug[]> {
+export async function fetchZentaoBugs(
+  settings: ZentaoSettings, signal?: AbortSignal, resolvedByMeOnly = false,
+): Promise<ZentaoBug[]> {
   const { query, account } = await login(settings, signal)
   const bugs = new Map<number, ZentaoBug>()
+  const browseType = resolvedByMeOnly ? 'resolvedbyme' : 'unresolved'
+  const order = resolvedByMeOnly ? 'resolvedDate_desc' : 'id_desc'
+  const pageSize = resolvedByMeOnly ? RESOLVED_LIMIT : 1000
   for (const product of settings.productIds.split(',')) {
-    const error = `无法读取禅道产品 ${product} 的未解决 Bug，请检查产品 ID 和访问权限`
-    const browse = `${settings.baseUrl}/bug-browse-${product}-0-unresolved-0-id_desc-0-1000`
+    const previousSize = bugs.size
+    const error = `无法读取禅道产品 ${product} 的${resolvedByMeOnly ? '由我解决' : '未解决'} Bug，请检查产品 ID 和访问权限`
+    const browse = `${settings.baseUrl}/bug-browse-${product}-0-${browseType}-0-${order}-0-${pageSize}`
     let pages = 1
     for (let page = 1; page <= pages; page++) {
       const data = await request(`${browse}-${page}.json?${query}`, error, signal)
-      if (String(data.productID) !== product || data.browseType !== 'unresolved'
+      if (String(data.productID) !== product || data.browseType !== browseType
         || !Array.isArray(data.bugs) || !isRecord(data.pager)
         || Number(data.pager.pageID) !== page) throw new Error(error)
       pages = Number(data.pager.pageTotal)
@@ -169,7 +177,15 @@ export async function fetchZentaoBugs(settings: ZentaoSettings, signal?: AbortSi
       for (const bug of data.bugs) {
         if (!isRecord(bug) || String(bug.product) !== product || typeof bug.assignedTo !== 'string'
           || typeof bug.status !== 'string') throw new Error(error)
-        if (bug.status !== 'active' || bug.resolution) continue
+        let resolvedDate: string | undefined
+        if (resolvedByMeOnly) {
+          if (bug.status !== 'resolved' && bug.status !== 'closed') continue
+          if (typeof bug.resolvedBy !== 'string') throw new Error(error)
+          if (bug.resolvedBy !== account) continue
+          if (typeof bug.resolvedDate !== 'string'
+            || !Number.isFinite(Date.parse(bug.resolvedDate.replace(' ', 'T')))) throw new Error(error)
+          resolvedDate = bug.resolvedDate
+        } else if (bug.status !== 'active' || bug.resolution) continue
         const name = bug.assignedTo && users[bug.assignedTo]
         const id = Number(bug.id)
         const priority = Number(bug.pri)
@@ -178,12 +194,31 @@ export async function fetchZentaoBugs(settings: ZentaoSettings, signal?: AbortSi
           || typeof bug.openedDate !== 'string') throw new Error(error)
         bugs.set(id, {
           id, productId: Number(product), productName, title: bug.title, priority, openedDate: bug.openedDate,
+          ...(resolvedDate && { resolvedDate }),
           assignedToMe: bug.assignedTo === account,
           assigneeName: (typeof name === 'string' && name.trim()) || bug.assignedTo || null,
           url: `${settings.baseUrl}/bug-view-${id}.html`,
         })
       }
+      // Later pages of this product cannot enter the global top 500.
+      if (resolvedByMeOnly && bugs.size - previousSize >= RESOLVED_LIMIT) break
     }
   }
-  return [...bugs.values()].sort((a, b) => b.id - a.id)
+  const result = [...bugs.values()]
+  if (!resolvedByMeOnly) return result.sort((a, b) => b.id - a.id)
+  return result.sort((a, b) => b.resolvedDate!.localeCompare(a.resolvedDate!) || b.id - a.id)
+    .slice(0, RESOLVED_LIMIT)
+}
+
+export function selectZentaoBugs(
+  unresolved: ZentaoBug[] | null,
+  resolved: ZentaoBug[] | null,
+  assignedToMeOnly: boolean,
+  resolvedByMeOnly: boolean,
+) {
+  const pending = assignedToMeOnly && unresolved ? unresolved.filter(bug => bug.assignedToMe) : unresolved
+  return {
+    visibleBugs: resolvedByMeOnly ? resolved : pending,
+    badgeCount: pending?.length ?? 0,
+  }
 }

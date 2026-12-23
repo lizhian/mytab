@@ -19,6 +19,7 @@ export type UiSettings = {
   fallbackEmoji: boolean
   frequentSort: boolean
   zentaoAssignedToMeOnly: boolean
+  zentaoResolvedByMeOnly: boolean
   githubStarredSort: GithubStarredSort
 }
 
@@ -32,6 +33,7 @@ export const defaultUiSettings: UiSettings = {
   fallbackEmoji: false,
   frequentSort: false,
   zentaoAssignedToMeOnly: true,
+  zentaoResolvedByMeOnly: false,
   githubStarredSort: { field: 'starredAt', direction: 'desc' },
 }
 
@@ -148,6 +150,7 @@ export async function loadUiSettings(): Promise<UiSettings> {
         isRecord(stored) && typeof stored.zentaoAssignedToMeOnly === 'boolean' ?
           stored.zentaoAssignedToMeOnly
         : defaultUiSettings.zentaoAssignedToMeOnly,
+      zentaoResolvedByMeOnly: isRecord(stored) && stored.zentaoResolvedByMeOnly === true,
       githubStarredSort: parseGithubStarredSort(
         isRecord(stored) ? stored.githubStarredSort : undefined,
       ),

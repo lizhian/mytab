@@ -226,6 +226,7 @@ import {
   requestZentaoHostPermission,
   resolveZentaoSettingsDraft,
   saveZentaoSettings,
+  selectZentaoBugs,
   ZentaoConnectionError,
   type ZentaoBug,
   type ZentaoSettings,
@@ -374,8 +375,9 @@ function App() {
   const [isEmailLoading, setIsEmailLoading] = useState(false)
   const [isEmailSettingsBusy, setIsEmailSettingsBusy] = useState(false)
   const [zentaoSettings, setZentaoSettings] = useState<ZentaoSettings>(defaultZentaoSettings)
-  const [zentaoBugs, setZentaoBugs] = useState<ZentaoBug[] | null>(null)
-  const [zentaoError, setZentaoError] = useState<string | null>(null)
+  const [zentaoBugData, setZentaoBugData] = useState<{ bugs: ZentaoBug[]; resolvedByMeOnly: boolean } | null>(null)
+  const [zentaoUnresolvedBugs, setZentaoUnresolvedBugs] = useState<ZentaoBug[] | null>(null)
+  const [zentaoError, setZentaoError] = useState<{ message: string; resolvedByMeOnly: boolean } | null>(null)
   const [isZentaoLoading, setIsZentaoLoading] = useState(false)
   const [isZentaoSettingsBusy, setIsZentaoSettingsBusy] = useState(false)
   const [uiSettings, setUiSettings] = useState<UiSettings>(defaultUiSettings)
@@ -412,8 +414,19 @@ function App() {
   const emailReadMutationSeqRef = useRef(0)
   const emailReadSeqByMessageIdRef = useRef(new Map<string, number>())
   const emailSettingsOpIdRef = useRef(0)
-  const zentaoRefreshRef = useRef<AbortController | null>(null)
+  const zentaoRefreshRef = useRef<{ controller: AbortController; resolvedByMeOnly: boolean } | null>(null)
+  const zentaoRequestIdRef = useRef(0)
+  const zentaoUnresolvedRefreshRef = useRef<AbortController | null>(null)
+  const zentaoUnresolvedRequestIdRef = useRef(0)
   const zentaoSettingsOpIdRef = useRef(0)
+  const zentaoResolvedByMeOnlyRef = useRef(defaultUiSettings.zentaoResolvedByMeOnly)
+  const zentaoFetchSilentRef = useRef(true)
+  const zentaoFilterSaveOpIdRef = useRef(0)
+  const zentaoPersistedFilterOpIdRef = useRef(0)
+  const zentaoPersistedFilterRef = useRef({
+    zentaoAssignedToMeOnly: defaultUiSettings.zentaoAssignedToMeOnly,
+    zentaoResolvedByMeOnly: defaultUiSettings.zentaoResolvedByMeOnly,
+  })
   const backupFileInputRef = useRef<HTMLInputElement | null>(null)
   const githubRepositoryTypeFileInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -443,10 +456,15 @@ function App() {
   }, [])
 
   const activeContent = uiSettings.activeContent
-  const visibleZentaoBugs = useMemo(
-    () => uiSettings.zentaoAssignedToMeOnly && zentaoBugs ? zentaoBugs.filter(bug => bug.assignedToMe) : zentaoBugs,
-    [uiSettings.zentaoAssignedToMeOnly, zentaoBugs],
+  const zentaoResolvedByMeOnly = uiSettings.zentaoResolvedByMeOnly
+  const zentaoAssignedToMeOnly = !zentaoResolvedByMeOnly && uiSettings.zentaoAssignedToMeOnly
+  const zentaoBugs = zentaoBugData?.resolvedByMeOnly === zentaoResolvedByMeOnly ? zentaoBugData.bugs : null
+  const zentaoResolvedBugs = zentaoBugData?.resolvedByMeOnly ? zentaoBugData.bugs : null
+  const { visibleBugs: visibleZentaoBugs, badgeCount: zentaoBadgeCount } = useMemo(
+    () => selectZentaoBugs(zentaoUnresolvedBugs, zentaoResolvedBugs, zentaoAssignedToMeOnly, zentaoResolvedByMeOnly),
+    [zentaoUnresolvedBugs, zentaoResolvedBugs, zentaoAssignedToMeOnly, zentaoResolvedByMeOnly],
   )
+  const activeZentaoError = zentaoError?.resolvedByMeOnly === zentaoResolvedByMeOnly ? zentaoError.message : null
   const isGithubActive = isGithubContentView(activeContent)
   const updateActiveContent = useCallback((activeContent: UiSettings['activeContent']) => {
     setUiSettings((current) => {
@@ -762,26 +780,84 @@ function App() {
     void loadInboxEmailData(emailSettingsRef.current)
   }, [loadInboxEmailData, updateActiveContent])
 
-  const loadZentaoBugData = useCallback(async (silent = false) => {
-    if (zentaoRefreshRef.current) return
+  const abortZentaoUnresolvedRefresh = useCallback(() => {
+    zentaoUnresolvedRequestIdRef.current += 1
+    zentaoUnresolvedRefreshRef.current?.abort()
+    zentaoUnresolvedRefreshRef.current = null
+  }, [])
+
+  const loadZentaoUnresolvedBugs = useCallback(async () => {
+    if (!isZentaoConfigured(zentaoSettings) || zentaoUnresolvedRefreshRef.current) return
+    const requestId = ++zentaoUnresolvedRequestIdRef.current
     const controller = new AbortController()
-    zentaoRefreshRef.current = controller
-    setIsZentaoLoading(true)
-    setZentaoError(null)
+    zentaoUnresolvedRefreshRef.current = controller
     try {
-      const bugs = await fetchZentaoBugs(zentaoSettings, controller.signal)
-      if (!controller.signal.aborted) setZentaoBugs(bugs)
-    } catch (error) {
-      if (!controller.signal.aborted && !silent && !(error instanceof ZentaoConnectionError)) {
-        setZentaoError(error instanceof Error ? error.message : '禅道 Bug 加载失败')
+      const bugs = await fetchZentaoBugs(zentaoSettings, controller.signal, false)
+      if (!controller.signal.aborted && zentaoUnresolvedRequestIdRef.current === requestId) {
+        setZentaoUnresolvedBugs(bugs)
       }
+    } catch {
+      // Keep the last unresolved badge count for the current settings when background refresh fails.
     } finally {
-      if (!controller.signal.aborted) {
-        zentaoRefreshRef.current = null
-        setIsZentaoLoading(false)
+      if (zentaoUnresolvedRefreshRef.current === controller) {
+        zentaoUnresolvedRefreshRef.current = null
       }
     }
   }, [zentaoSettings])
+
+  const loadZentaoBugData = useCallback(async (silent = false) => {
+    const resolvedByMeOnly = zentaoResolvedByMeOnly
+    if (zentaoRefreshRef.current?.resolvedByMeOnly === resolvedByMeOnly) return
+    zentaoRefreshRef.current?.controller.abort()
+    if (!resolvedByMeOnly) {
+      abortZentaoUnresolvedRefresh()
+    }
+    const requestId = ++zentaoRequestIdRef.current
+    const controller = new AbortController()
+    zentaoRefreshRef.current = { controller, resolvedByMeOnly }
+    setIsZentaoLoading(true)
+    setZentaoError(null)
+    try {
+      const bugs = await fetchZentaoBugs(zentaoSettings, controller.signal, resolvedByMeOnly)
+      if (
+        !controller.signal.aborted
+        && zentaoRequestIdRef.current === requestId
+        && zentaoResolvedByMeOnlyRef.current === resolvedByMeOnly
+      ) {
+        setZentaoBugData({ bugs, resolvedByMeOnly })
+        if (!resolvedByMeOnly) {
+          setZentaoUnresolvedBugs(bugs)
+        }
+      }
+    } catch (error) {
+      if (
+        !controller.signal.aborted
+        && zentaoRequestIdRef.current === requestId
+        && zentaoResolvedByMeOnlyRef.current === resolvedByMeOnly
+        && !silent
+        && !(error instanceof ZentaoConnectionError)
+      ) {
+        setZentaoError({
+          message: error instanceof Error ? error.message : '禅道 Bug 加载失败',
+          resolvedByMeOnly,
+        })
+      }
+    } finally {
+      if (zentaoRefreshRef.current?.controller === controller) {
+        zentaoRefreshRef.current = null
+      }
+      if (zentaoRequestIdRef.current === requestId) {
+        setIsZentaoLoading(false)
+      }
+    }
+  }, [abortZentaoUnresolvedRefresh, zentaoResolvedByMeOnly, zentaoSettings])
+
+  const refreshZentaoData = useCallback((silent = false) => {
+    void loadZentaoBugData(silent)
+    if (zentaoResolvedByMeOnly) {
+      void loadZentaoUnresolvedBugs()
+    }
+  }, [loadZentaoBugData, loadZentaoUnresolvedBugs, zentaoResolvedByMeOnly])
 
   const handleSaveZentaoSettings = useCallback(async (draft: ZentaoSettingsDraft) => {
     const resolved = resolveZentaoSettingsDraft(draft, zentaoSettings)
@@ -793,7 +869,8 @@ function App() {
       if (zentaoSettingsOpIdRef.current !== opId) {
         return
       }
-      const bugs = await fetchZentaoBugs(resolved)
+      const requestedResolvedByMeOnly = zentaoResolvedByMeOnlyRef.current
+      const bugs = await fetchZentaoBugs(resolved, undefined, requestedResolvedByMeOnly)
       if (zentaoSettingsOpIdRef.current !== opId) {
         return
       }
@@ -801,18 +878,27 @@ function App() {
       if (zentaoSettingsOpIdRef.current !== opId) {
         return
       }
-      zentaoRefreshRef.current?.abort()
+      zentaoRequestIdRef.current += 1
+      zentaoRefreshRef.current?.controller.abort()
       zentaoRefreshRef.current = null
+      abortZentaoUnresolvedRefresh()
       setZentaoSettings(resolved)
-      setZentaoBugs(bugs)
       setZentaoError(null)
-      setIsZentaoLoading(false)
+      setZentaoUnresolvedBugs(requestedResolvedByMeOnly ? null : bugs)
+      if (zentaoResolvedByMeOnlyRef.current === requestedResolvedByMeOnly) {
+        setZentaoBugData({ bugs, resolvedByMeOnly: requestedResolvedByMeOnly })
+        setIsZentaoLoading(false)
+      } else {
+        zentaoFetchSilentRef.current = false
+        setZentaoBugData(null)
+        setIsZentaoLoading(true)
+      }
     } finally {
       if (zentaoSettingsOpIdRef.current === opId) {
         setIsZentaoSettingsBusy(false)
       }
     }
-  }, [zentaoSettings])
+  }, [abortZentaoUnresolvedRefresh, zentaoSettings])
 
   const handleRemoveZentaoSettings = useCallback(async () => {
     const opId = ++zentaoSettingsOpIdRef.current
@@ -822,10 +908,13 @@ function App() {
       if (zentaoSettingsOpIdRef.current !== opId) {
         return
       }
-      zentaoRefreshRef.current?.abort()
+      zentaoRequestIdRef.current += 1
+      zentaoRefreshRef.current?.controller.abort()
       zentaoRefreshRef.current = null
+      abortZentaoUnresolvedRefresh()
       setZentaoSettings(defaultZentaoSettings())
-      setZentaoBugs(null)
+      setZentaoBugData(null)
+      setZentaoUnresolvedBugs(null)
       setZentaoError(null)
       setIsZentaoLoading(false)
       setUiSettings((current) => {
@@ -841,12 +930,12 @@ function App() {
         setIsZentaoSettingsBusy(false)
       }
     }
-  }, [showToast])
+  }, [abortZentaoUnresolvedRefresh, showToast])
 
   const handleSelectZentao = useCallback(() => {
     updateActiveContent('zentao')
-    void loadZentaoBugData()
-  }, [loadZentaoBugData, updateActiveContent])
+    refreshZentaoData()
+  }, [refreshZentaoData, updateActiveContent])
 
   const handleMarkEmailRead = useCallback(async (
     messageId: string,
@@ -1241,14 +1330,85 @@ function App() {
     })
   }, [showToast, uiSettings])
 
-  const updateZentaoAssignedToMeOnly = useCallback((zentaoAssignedToMeOnly: boolean) => {
-    const nextSettings = { ...uiSettings, zentaoAssignedToMeOnly }
-    setUiSettings(nextSettings)
-    void saveUiSettings(nextSettings).catch(() => {
-      setUiSettings((current) => ({ ...current, zentaoAssignedToMeOnly: uiSettings.zentaoAssignedToMeOnly }))
-      showToast('禅道筛选设置保存失败')
-    })
-  }, [showToast, uiSettings])
+  const updateZentaoFilter = useCallback((
+    zentaoAssignedToMeOnly: boolean,
+    zentaoResolvedByMeOnly: boolean,
+  ) => {
+    const nextAssigned = zentaoResolvedByMeOnly ? false : zentaoAssignedToMeOnly
+    const nextResolved = zentaoResolvedByMeOnly
+    const saveOpId = ++zentaoFilterSaveOpIdRef.current
+    const modeChanged = zentaoResolvedByMeOnlyRef.current !== nextResolved
+    zentaoResolvedByMeOnlyRef.current = nextResolved
+
+    if (modeChanged) {
+      zentaoFetchSilentRef.current = false
+      zentaoRequestIdRef.current += 1
+      zentaoRefreshRef.current?.controller.abort()
+      zentaoRefreshRef.current = null
+      if (!nextResolved) {
+        abortZentaoUnresolvedRefresh()
+      }
+      setZentaoError(null)
+      if (isZentaoConfigured(zentaoSettings)) {
+        setIsZentaoLoading(zentaoBugData?.resolvedByMeOnly !== nextResolved)
+      }
+    }
+
+    const nextSettings: UiSettings = {
+      ...uiSettings,
+      zentaoAssignedToMeOnly: nextAssigned,
+      zentaoResolvedByMeOnly: nextResolved,
+    }
+    setUiSettings((current) => ({
+      ...current,
+      zentaoAssignedToMeOnly: nextAssigned,
+      zentaoResolvedByMeOnly: nextResolved,
+    }))
+    void saveUiSettings(nextSettings).then(
+      () => {
+        if (saveOpId > zentaoPersistedFilterOpIdRef.current) {
+          zentaoPersistedFilterOpIdRef.current = saveOpId
+          zentaoPersistedFilterRef.current = {
+            zentaoAssignedToMeOnly: nextAssigned,
+            zentaoResolvedByMeOnly: nextResolved,
+          }
+        }
+      },
+      () => {
+        if (zentaoFilterSaveOpIdRef.current !== saveOpId) {
+          return
+        }
+        const persisted = zentaoPersistedFilterRef.current
+        const rollbackModeChanged = zentaoResolvedByMeOnlyRef.current !== persisted.zentaoResolvedByMeOnly
+        zentaoResolvedByMeOnlyRef.current = persisted.zentaoResolvedByMeOnly
+        if (rollbackModeChanged) {
+          zentaoFetchSilentRef.current = false
+          zentaoRequestIdRef.current += 1
+          zentaoRefreshRef.current?.controller.abort()
+          zentaoRefreshRef.current = null
+          if (!persisted.zentaoResolvedByMeOnly) {
+            abortZentaoUnresolvedRefresh()
+          }
+          setZentaoError(null)
+          setIsZentaoLoading(false)
+        }
+        setUiSettings((current) => ({
+          ...current,
+          zentaoAssignedToMeOnly: persisted.zentaoAssignedToMeOnly,
+          zentaoResolvedByMeOnly: persisted.zentaoResolvedByMeOnly,
+        }))
+        showToast('禅道筛选设置保存失败')
+      },
+    )
+  }, [abortZentaoUnresolvedRefresh, showToast, uiSettings, zentaoBugData, zentaoSettings])
+
+  const updateZentaoAssignedToMeOnly = useCallback((checked: boolean) => {
+    updateZentaoFilter(checked, false)
+  }, [updateZentaoFilter])
+
+  const updateZentaoResolvedByMeOnly = useCallback((checked: boolean) => {
+    updateZentaoFilter(false, checked)
+  }, [updateZentaoFilter])
 
   const updateGithubStarredSort = useCallback((githubStarredSort: GithubStarredSort) => {
     setUiSettings((current) => {
@@ -1608,6 +1768,13 @@ function App() {
           ? { ...savedUiSettings, activeContent: 'workspace' as const, activeGitlabConfigId: undefined }
           : savedUiSettings
         setUiSettings(nextUiSettings)
+        const persistedZentaoResolvedByMeOnly = nextUiSettings.zentaoResolvedByMeOnly
+        const persistedZentaoAssignedToMeOnly = !persistedZentaoResolvedByMeOnly && nextUiSettings.zentaoAssignedToMeOnly
+        zentaoResolvedByMeOnlyRef.current = persistedZentaoResolvedByMeOnly
+        zentaoPersistedFilterRef.current = {
+          zentaoAssignedToMeOnly: persistedZentaoAssignedToMeOnly,
+          zentaoResolvedByMeOnly: persistedZentaoResolvedByMeOnly,
+        }
         setGithubSettings(savedGithubSettings)
         githubStarHistoryRef.current = savedGithubStarHistory
         setGithubStarHistory(savedGithubStarHistory)
@@ -1692,20 +1859,28 @@ function App() {
 
   useEffect(() => {
     if (!isReady || !isZentaoConfigured(zentaoSettings)) return
-    // The badge and list use the same authenticated, multi-product request.
-    const timer = setInterval(() => void loadZentaoBugData(true), 60_000)
+    const timer = setInterval(() => refreshZentaoData(true), 60_000)
     return () => {
       clearInterval(timer)
-      zentaoRefreshRef.current?.abort()
+      zentaoRefreshRef.current?.controller.abort()
       zentaoRefreshRef.current = null
+      abortZentaoUnresolvedRefresh()
     }
-  }, [isReady, loadZentaoBugData, zentaoSettings])
+  }, [abortZentaoUnresolvedRefresh, isReady, refreshZentaoData, zentaoSettings])
 
   useEffect(() => {
     if (isReady && isZentaoConfigured(zentaoSettings) && zentaoBugs === null) {
-      void loadZentaoBugData(true)
+      const silent = zentaoFetchSilentRef.current
+      zentaoFetchSilentRef.current = true
+      void loadZentaoBugData(silent)
     }
   }, [isReady, loadZentaoBugData, zentaoBugs, zentaoSettings])
+
+  useEffect(() => {
+    if (isReady && isZentaoConfigured(zentaoSettings) && zentaoResolvedByMeOnly && zentaoUnresolvedBugs === null) {
+      void loadZentaoUnresolvedBugs()
+    }
+  }, [isReady, loadZentaoUnresolvedBugs, zentaoResolvedByMeOnly, zentaoSettings, zentaoUnresolvedBugs])
 
   useEffect(() => {
     if (!workspace || !hasLoadedRef.current) {
@@ -2933,9 +3108,9 @@ function App() {
                       >
                         <Bug className="size-3.5 shrink-0" aria-hidden="true" />
                         <span className="truncate">禅道</span>
-                        {visibleZentaoBugs && visibleZentaoBugs.length > 0 ? (
+                        {zentaoBadgeCount > 0 ? (
                           <span className="ml-auto shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--accent)] [font-variant-numeric:tabular-nums]">
-                            {visibleZentaoBugs.length > 99 ? '99+' : visibleZentaoBugs.length}
+                            {zentaoBadgeCount > 99 ? '99+' : zentaoBadgeCount}
                           </span>
                         ) : null}
                       </button>
@@ -2988,11 +3163,13 @@ function App() {
               <ZentaoBugView
                 key={`${zentaoSettings.baseUrl}\0${zentaoSettings.account}\0${zentaoSettings.productIds}`}
                 bugs={visibleZentaoBugs}
-                assignedToMeOnly={uiSettings.zentaoAssignedToMeOnly}
+                assignedToMeOnly={zentaoAssignedToMeOnly}
+                resolvedByMeOnly={zentaoResolvedByMeOnly}
                 onAssignedToMeOnlyChange={updateZentaoAssignedToMeOnly}
-                error={zentaoError}
+                onResolvedByMeOnlyChange={updateZentaoResolvedByMeOnly}
+                error={activeZentaoError}
                 isLoading={isZentaoLoading}
-                onRefresh={() => void loadZentaoBugData()}
+                onRefresh={() => refreshZentaoData()}
                 settings={zentaoSettings}
               />
             ) : activeContent === 'settings' ? (

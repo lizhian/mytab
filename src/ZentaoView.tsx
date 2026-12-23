@@ -23,6 +23,8 @@ export function ZentaoBugView({
   isLoading,
   onAssignedToMeOnlyChange,
   onRefresh,
+  onResolvedByMeOnlyChange,
+  resolvedByMeOnly,
   settings,
 }: {
   assignedToMeOnly: boolean
@@ -31,6 +33,8 @@ export function ZentaoBugView({
   isLoading: boolean
   onAssignedToMeOnlyChange: (checked: boolean) => void
   onRefresh: () => void
+  onResolvedByMeOnlyChange: (checked: boolean) => void
+  resolvedByMeOnly: boolean
   settings: ZentaoSettings
 }) {
   const now = useMinuteClock()
@@ -43,11 +47,6 @@ export function ZentaoBugView({
           <h2 className="shrink-0 text-[14px] font-semibold text-[var(--text-strong)]">
             禅道 Bug
           </h2>
-          <span className="shrink-0 rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
-            {bugs === null
-              ? '未解决'
-              : `${bugs.length.toLocaleString()} 条未解决`}
-          </span>
           <button
             type="button"
             role="switch"
@@ -55,7 +54,9 @@ export function ZentaoBugView({
             title={
               assignedToMeOnly
                 ? `仅显示指派给 ${settings.account} 的未解决 Bug`
-                : '显示全部未解决 Bug'
+                : resolvedByMeOnly
+                  ? `切换为仅显示指派给 ${settings.account} 的未解决 Bug`
+                  : '显示全部未解决 Bug'
             }
             onClick={() => onAssignedToMeOnlyChange(!assignedToMeOnly)}
             className={clsx(
@@ -68,14 +69,39 @@ export function ZentaoBugView({
             <span className="min-w-0 truncate">指派给 {settings.account}</span>
             <SwitchIndicator checked={assignedToMeOnly} />
           </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={resolvedByMeOnly}
+            title={
+              resolvedByMeOnly
+                ? `仅显示由 ${settings.account} 解决的 Bug`
+                : `切换为仅显示由 ${settings.account} 解决的 Bug`
+            }
+            onClick={() => onResolvedByMeOnlyChange(!resolvedByMeOnly)}
+            className={clsx(
+              'inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-[12px] transition-[background-color,color] duration-150 hover:bg-[var(--panel)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+              resolvedByMeOnly
+                ? 'text-[var(--text-strong)]'
+                : 'text-[var(--muted)] hover:text-[var(--text-strong)]',
+            )}
+          >
+            <span className="whitespace-nowrap">由我解决</span>
+            <SwitchIndicator checked={resolvedByMeOnly} />
+          </button>
 
+          <span className="ml-auto shrink-0 rounded-md bg-[var(--panel)] px-1.5 py-0.5 text-[11px] text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+            {bugs === null
+              ? (resolvedByMeOnly ? '已解决' : '未解决')
+              : `${bugs.length.toLocaleString()} 条${resolvedByMeOnly ? '已解决' : '未解决'}`}
+          </span>
           <button
             type="button"
             aria-label="刷新禅道 Bug"
             title="刷新"
             disabled={isLoading}
             onClick={onRefresh}
-            className="ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 enabled:active:scale-[0.95] enabled:hover:bg-[var(--panel)] enabled:hover:text-[var(--text-strong)] disabled:cursor-not-allowed disabled:opacity-55"
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-[background-color,color,transform] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 enabled:active:scale-[0.95] enabled:hover:bg-[var(--panel)] enabled:hover:text-[var(--text-strong)] disabled:cursor-not-allowed disabled:opacity-55"
           >
             <RefreshCw className={clsx('size-3.5', isLoading && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
           </button>
@@ -84,9 +110,11 @@ export function ZentaoBugView({
 
       <div aria-live="polite" className="sr-only">
         {!isLoading && !error && bugs !== null
-          ? assignedToMeOnly
-            ? `当前显示 ${bugs.length} 条指派给 ${settings.account} 的未解决 Bug`
-            : `当前显示全部 ${bugs.length} 条未解决 Bug`
+          ? resolvedByMeOnly
+            ? `当前显示 ${bugs.length} 条由 ${settings.account} 解决的 Bug`
+            : assignedToMeOnly
+              ? `当前显示 ${bugs.length} 条指派给 ${settings.account} 的未解决 Bug`
+              : `当前显示全部 ${bugs.length} 条未解决 Bug`
           : ''}
       </div>
 
@@ -110,20 +138,28 @@ export function ZentaoBugView({
         {bugs === null && !error ? (
           <div className="flex min-h-[260px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] text-[13px] text-[var(--muted)]">
             {isLoading && <RefreshCw className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-            {isLoading ? '正在加载未解决 Bug' : '暂未获取到数据'}
+            {isLoading
+              ? (resolvedByMeOnly ? '正在加载由我解决的 Bug' : '正在加载未解决 Bug')
+              : '暂未获取到数据'}
           </div>
         ) : bugs !== null && bugs.length === 0 ? (
           <div className="flex min-h-[260px] flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-black/10 bg-[var(--panel)] px-5 text-center text-[13px] text-[var(--muted)]">
             <CheckCircle2 className="size-5 text-[var(--muted)]" aria-hidden="true" />
             <span>
-              {assignedToMeOnly ? '暂无指派给当前账号的未解决 Bug' : '暂无未解决 Bug'}
+              {resolvedByMeOnly
+                ? '暂无由当前账号解决的 Bug'
+                : assignedToMeOnly
+                  ? '暂无指派给当前账号的未解决 Bug'
+                  : '暂无未解决 Bug'}
             </span>
           </div>
         ) : bugs !== null && bugs.length > 0 ? (
           <ul className="divide-y divide-black/6 border-y border-black/6">
             {bugs.map((bug) => {
               const priority = formatPriority(bug.priority)
-              const openedDate = bug.openedDate.replace(' ', 'T')
+              const rawTime = resolvedByMeOnly ? bug.resolvedDate : bug.openedDate
+              const displayTime = rawTime?.trim().replace(' ', 'T') ?? ''
+              const hasValidTime = Boolean(displayTime && Number.isFinite(Date.parse(displayTime)))
               return (
                 <li key={bug.id}>
                   <a
@@ -162,13 +198,22 @@ export function ZentaoBugView({
                         )}
                       </div>
                       <div className="ml-auto flex shrink-0 items-center gap-1.5 text-[12px] font-normal leading-5 text-[var(--muted)]">
-                        <time
-                          dateTime={openedDate}
-                          title={formatExactTime(openedDate)}
-                          className="whitespace-nowrap [font-variant-numeric:tabular-nums]"
-                        >
-                          {formatRelativeTime(openedDate, now)}
-                        </time>
+                        {hasValidTime ? (
+                          <time
+                            dateTime={displayTime}
+                            title={
+                              resolvedByMeOnly
+                                ? `解决于 ${formatExactTime(displayTime)}`
+                                : formatExactTime(displayTime)
+                            }
+                            className="whitespace-nowrap [font-variant-numeric:tabular-nums]"
+                          >
+                            {resolvedByMeOnly ? '解决于 ' : null}
+                            {formatRelativeTime(displayTime, now)}
+                          </time>
+                        ) : (
+                          <span className="whitespace-nowrap">-</span>
+                        )}
                         <ExternalLink
                           className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
                           aria-hidden="true"

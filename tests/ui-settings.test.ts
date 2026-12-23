@@ -26,6 +26,7 @@ test('UI settings persist the last active content and keep old settings compatib
     const legacySettings = await loadUiSettings()
     assert.equal(legacySettings.activeContent, 'workspace')
     assert.equal(legacySettings.zentaoAssignedToMeOnly, true)
+    assert.equal(legacySettings.zentaoResolvedByMeOnly, false)
     assert.deepEqual(legacySettings.githubStarredSort, { field: 'starredAt', direction: 'desc' })
 
     await saveUiSettings({
@@ -71,6 +72,8 @@ test('UI settings persist the last active content and keep old settings compatib
     const zentaoSettings = await loadUiSettings()
     assert.equal(zentaoSettings.activeContent, 'zentao')
     assert.equal(zentaoSettings.zentaoAssignedToMeOnly, false)
+    await saveUiSettings({ ...zentaoSettings, zentaoResolvedByMeOnly: true })
+    assert.deepEqual(await loadUiSettings(), { ...zentaoSettings, zentaoResolvedByMeOnly: true })
     await saveUiSettings({ ...zentaoSettings, zentaoAssignedToMeOnly: true })
     assert.equal((await loadUiSettings()).zentaoAssignedToMeOnly, true)
   } finally {

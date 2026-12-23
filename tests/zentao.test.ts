@@ -9,6 +9,7 @@ import {
   requestZentaoHostPermission,
   resolveZentaoSettingsDraft,
   saveZentaoSettings,
+  selectZentaoBugs,
   ZentaoConnectionError,
 } from '../src/lib/zentao.ts'
 
@@ -176,4 +177,67 @@ test('ZenTao requests just the configured host and keeps credentials in local ex
     if (original) Object.defineProperty(globalThis, 'chrome', original)
     else Reflect.deleteProperty(globalThis, 'chrome')
   }
+})
+
+test('ZenTao keeps the latest 500 unique resolutions across products and pages', async t => {
+  const pages: string[] = []
+  const resolved = {
+    ...bug, assignedTo: 'other', resolvedBy: 'Alice', status: 'resolved',
+    resolution: 'fixed', resolvedDate: '2026-03-01 12:00:00',
+  }
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const path = new URL(input).pathname
+    if (path.endsWith('api-getsessionid.json')) return session()
+    if (path.endsWith('user-login.json')) return Response.json({ status: 'success', user: { account: 'Alice' } })
+    pages.push(path)
+    const productID = path.includes('browse-55-') ? 55 : 54
+    const pageID = path.endsWith('-1.json') ? 1 : 2
+    const bugs = productID === 54
+      ? [{ ...resolved, product: '54', id: 1, status: 'closed', resolvedDate: '2026-03-02 08:00:00' }]
+      : pageID === 1
+        ? [
+            { ...resolved, id: 777, resolvedBy: 'other', assignedTo: 'Alice' },
+            { ...resolved, id: 778, status: 'active' },
+            { ...resolved, id: 600 },
+            ...Array.from({ length: 497 }, (_, i) => ({ ...resolved, id: 600 - i })),
+          ]
+        : [103, 102, 101].map(id => ({ ...resolved, id, resolvedDate: '2026-02-01 08:00:00' }))
+    return success({ productID, browseType: 'resolvedbyme', bugs, pager: { pageID, pageTotal: productID === 55 ? 3 : 1 } })
+  })
+  const bugs = await fetchZentaoBugs(settings, undefined, true)
+  assert.deepEqual(pages, [
+    '/zentao/bug-browse-55-0-resolvedbyme-0-resolvedDate_desc-0-500-1.json',
+    '/zentao/bug-browse-55-0-resolvedbyme-0-resolvedDate_desc-0-500-2.json',
+    '/zentao/bug-browse-54-0-resolvedbyme-0-resolvedDate_desc-0-500-1.json',
+  ])
+  assert.equal(bugs[0].resolvedDate, '2026-03-02 08:00:00')
+  assert.deepEqual(bugs.map(item => item.id), [1, ...Array.from({ length: 499 }, (_, i) => 600 - i)])
+})
+
+test('ZenTao rejects incomplete resolution data instead of showing a misleading history', async t => {
+  const resolved = { ...bug, status: 'resolved', resolvedBy: 'Alice', resolvedDate: '2026-01-02 10:00:00' }
+  const entries = [{ ...resolved, resolvedBy: undefined }, { ...resolved, resolvedDate: 'invalid' }]
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('api-getsessionid')) return session()
+    if (url.includes('user-login')) return Response.json({ status: 'success', user: { account: 'Alice' } })
+    return success({ productID: 55, browseType: 'resolvedbyme', bugs: [entries.shift()], pager: { pageID: 1, pageTotal: 1 } })
+  })
+  const single = { ...settings, productIds: '55' }
+  await assert.rejects(fetchZentaoBugs(single, undefined, true), /由我解决/)
+  await assert.rejects(fetchZentaoBugs(single, undefined, true), /由我解决/)
+})
+
+test('ZenTao badge counts only unresolved bugs independently of the displayed history', () => {
+  const mine = {
+    id: 1, productId: 55, productName: '产品', assignedToMe: true, assigneeName: 'Alice',
+    title: bug.title, priority: 2, openedDate: bug.openedDate, url: '/bug-view-1.html',
+  }
+  const unresolved = [mine, { ...mine, id: 2, assignedToMe: false }]
+  const resolved = [{ ...mine, id: 3, resolvedDate: '2026-02-01 12:00:00' }]
+  assert.deepEqual(selectZentaoBugs(unresolved, resolved, true, false), { visibleBugs: [mine], badgeCount: 1 })
+  assert.deepEqual(selectZentaoBugs(unresolved, resolved, false, false), { visibleBugs: unresolved, badgeCount: 2 })
+  assert.deepEqual(selectZentaoBugs(unresolved, resolved, false, true), { visibleBugs: resolved, badgeCount: 2 })
+  assert.deepEqual(selectZentaoBugs(unresolved, null, false, true), { visibleBugs: null, badgeCount: 2 })
+  assert.deepEqual(selectZentaoBugs(null, resolved, false, true), { visibleBugs: resolved, badgeCount: 0 })
+  assert.deepEqual(selectZentaoBugs([], resolved, false, true), { visibleBugs: resolved, badgeCount: 0 })
 })
