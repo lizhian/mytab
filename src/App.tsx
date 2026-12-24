@@ -98,7 +98,9 @@ import {
   updateGithubUserListsForRepository,
   validateGithubToken,
   type GithubRefreshProgress,
+  type GithubRepository,
   type GithubRepositoryData,
+  type GithubViewMode,
   type GithubSettings,
 } from './lib/github'
 import {
@@ -356,14 +358,13 @@ function App() {
   const [isReady, setIsReady] = useState(false)
   const [s3SyncSettings, setS3SyncSettings] = useState<S3SyncSettings>(defaultS3SyncSettings)
   const [githubSettings, setGithubSettings] = useState<GithubSettings>(defaultGithubSettings)
-  const [githubData, setGithubData] = useState<GithubRepositoryData | null>(null)
+  const [githubDataByView, setGithubDataByView] = useState<Partial<Record<GithubViewMode, GithubRepositoryData>>>({})
   const [githubStarHistory, setGithubStarHistory] = useState<GithubStarHistory>(emptyGithubStarHistory)
   const [githubRepositoryTypes, setGithubRepositoryTypes] = useState<GithubRepositoryTypeState>(emptyGithubRepositoryTypeState)
   const [isGithubListSyncing, setIsGithubListSyncing] = useState(false)
   const [isGithubRepositoryTypeImporting, setIsGithubRepositoryTypeImporting] = useState(false)
-  const [githubError, setGithubError] = useState<string | null>(null)
-  const [isGithubLoading, setIsGithubLoading] = useState(false)
-  const [githubRefreshProgress, setGithubRefreshProgress] = useState<GithubRefreshProgress | null>(null)
+  const [githubErrors, setGithubErrors] = useState<Partial<Record<GithubViewMode, string>>>({})
+  const [githubProgress, setGithubProgress] = useState<Partial<Record<GithubViewMode, GithubRefreshProgress>>>({})
   const [gitlabConfigs, setGitlabConfigs] = useState<GitlabConfig[]>([])
   const [gitlabDataByConfigId, setGitlabDataByConfigId] = useState<Record<string, GitlabProjectData>>({})
   const [gitlabErrorsByConfigId, setGitlabErrorsByConfigId] = useState<Record<string, string>>({})
@@ -387,9 +388,7 @@ function App() {
   const [groupTabsShortcut, setGroupTabsShortcut] = useState('')
   const hasLoadedRef = useRef(false)
   const isS3SyncingRef = useRef(false)
-  const githubRequestIdRef = useRef(0)
-  const githubRefreshStartedRef = useRef(false)
-  const githubRefreshPromiseRef = useRef<Promise<GithubRepositoryData | null> | null>(null)
+  const githubRequestsRef = useRef<Partial<Record<GithubViewMode, Promise<GithubRepositoryData | null>>>>({})
   const suppressS3DirtyUntilRef = useRef(0)
   const workspaceRef = useRef<WorkspaceState | null>(null)
   const githubStarHistoryRef = useRef<GithubStarHistory>(emptyGithubStarHistory())
@@ -399,7 +398,7 @@ function App() {
   const githubUserListSyncSourceRef = useRef<{
     state: GithubRepositoryTypeState
     login: string
-    repositories: GithubRepositoryData['starred']
+    repositories: GithubRepository[]
   } | null>(null)
   const gitlabConfigsRef = useRef<GitlabConfig[]>([])
   const gitlabRefreshStartedRef = useRef(new Set<string>())
@@ -465,7 +464,8 @@ function App() {
     [zentaoUnresolvedBugs, zentaoResolvedBugs, zentaoAssignedToMeOnly, zentaoResolvedByMeOnly],
   )
   const activeZentaoError = zentaoError?.resolvedByMeOnly === zentaoResolvedByMeOnly ? zentaoError.message : null
-  const isGithubActive = isGithubContentView(activeContent)
+  const githubView = activeContent === 'github-repos' ? 'owned' : activeContent === 'github-stars' ? 'starred' : null
+  const githubData = githubView ? githubDataByView[githubView] : null
   const updateActiveContent = useCallback((activeContent: UiSettings['activeContent']) => {
     setUiSettings((current) => {
       if (current.activeContent === activeContent) {
@@ -1036,73 +1036,70 @@ function App() {
     return snapshot
   }, [])
 
-  const loadGithubRepositoryData = useCallback(async (token: string) => {
+  const loadGithubRepositoryData = useCallback(async (token: string, view: GithubViewMode) => {
     if (!token.trim()) {
       return null
     }
-    if (githubRefreshPromiseRef.current) {
-      return githubRefreshPromiseRef.current
+    const requests = githubRequestsRef.current
+    if (requests[view]) {
+      return requests[view]
     }
 
-    githubRefreshStartedRef.current = true
-    const requestId = ++githubRequestIdRef.current
-    let isRequestActive = true
-    setIsGithubLoading(true)
-    setGithubError(null)
-    setGithubRefreshProgress({
-      starred: { status: 'loading', loaded: 0 },
-      owned: { status: 'loading', loaded: 0 },
-      forks: { status: 'pending', completed: 0, total: 0 },
-    })
+    setGithubErrors((current) => ({ ...current, [view]: undefined }))
     const promise = (async () => {
       try {
         const data = await fetchGithubRepositories(token, {
+          view,
           onProgress: (progress) => {
-            if (isRequestActive && githubRequestIdRef.current === requestId) {
-              setGithubRefreshProgress(progress)
+            if (githubRequestsRef.current === requests) {
+              setGithubProgress((current) => ({ ...current, [view]: progress }))
             }
           },
         })
-        if (githubRequestIdRef.current !== requestId) {
+        if (githubRequestsRef.current !== requests) {
           return null
         }
-        setGithubData(data)
+        setGithubDataByView((current) => ({ ...current, [view]: data }))
         setGithubSettings((current) => ({ ...current, login: data.login }))
-        void saveGithubRepositoryCache(data).catch(() => undefined)
-        const nextHistory = recordGithubStarCounts(
-          githubStarHistoryRef.current,
-          data.login,
-          data.starred,
-          new Date(data.fetchedAt),
-          new Date(),
-        )
-        try {
-          await persistGithubStarHistory(nextHistory)
-        } catch {
-          showToast('Star 趋势保存失败')
+        void saveGithubRepositoryCache(view, data).catch(() => undefined)
+        if (view === 'starred') {
+          const nextHistory = recordGithubStarCounts(
+            githubStarHistoryRef.current,
+            data.login,
+            data.repositories,
+            new Date(data.fetchedAt),
+            new Date(),
+          )
+          try {
+            await persistGithubStarHistory(nextHistory)
+          } catch {
+            showToast('Star 趋势保存失败')
+          }
         }
-        return data
+        return githubRequestsRef.current === requests ? data : null
       } catch (error) {
-        if (githubRequestIdRef.current !== requestId) {
-          return null
+        if (githubRequestsRef.current === requests) {
+          const message = error instanceof Error ? error.message : 'Github 仓库加载失败'
+          setGithubErrors((current) => ({ ...current, [view]: message }))
         }
-        setGithubError(error instanceof Error ? error.message : 'Github 仓库加载失败')
         return null
       } finally {
-        isRequestActive = false
-        if (githubRequestIdRef.current === requestId) {
-          setIsGithubLoading(false)
-          setGithubRefreshProgress(null)
+        delete requests[view]
+        if (githubRequestsRef.current === requests) {
+          setGithubProgress((current) => ({ ...current, [view]: undefined }))
         }
       }
-    })().finally(() => {
-      if (githubRefreshPromiseRef.current === promise) {
-        githubRefreshPromiseRef.current = null
-      }
-    })
-    githubRefreshPromiseRef.current = promise
+    })()
+    requests[view] = promise
     return promise
   }, [persistGithubStarHistory, showToast])
+
+  const resetGithubRepositories = useCallback(() => {
+    githubRequestsRef.current = {}
+    setGithubDataByView({})
+    setGithubErrors({})
+    setGithubProgress({})
+  }, [])
 
   const handleSaveGithubSettings = useCallback(async (token: string) => {
     const granted = await requestGithubHostPermission()
@@ -1113,28 +1110,18 @@ function App() {
     const login = await validateGithubToken(token)
     const nextSettings = { token: token.trim(), login }
     await saveGithubSettings(nextSettings)
+    resetGithubRepositories()
     await Promise.all([clearGithubRepositoryCache(), clearGithubUserListSnapshot()])
-    githubRequestIdRef.current += 1
-    githubRefreshPromiseRef.current = null
     githubReverseMigrationPreparedRef.current = ''
-    githubRefreshStartedRef.current = false
     setGithubSettings(nextSettings)
-    setGithubData(null)
-    setGithubError(null)
-    setGithubRefreshProgress(null)
-    void loadGithubRepositoryData(nextSettings.token)
-  }, [loadGithubRepositoryData])
+    void loadGithubRepositoryData(nextSettings.token, 'starred')
+    void loadGithubRepositoryData(nextSettings.token, 'owned')
+  }, [loadGithubRepositoryData, resetGithubRepositories])
 
   const handleRemoveGithubSettings = useCallback(async () => {
+    resetGithubRepositories()
     await Promise.all([clearGithubSettings(), clearGithubRepositoryCache(), clearGithubUserListSnapshot()])
-    githubRequestIdRef.current += 1
-    githubRefreshPromiseRef.current = null
-    githubRefreshStartedRef.current = false
     setGithubSettings(defaultGithubSettings())
-    setGithubData(null)
-    setGithubError(null)
-    setIsGithubLoading(false)
-    setGithubRefreshProgress(null)
     setUiSettings((current) => {
       if (!isGithubContentView(current.activeContent)) {
         return current
@@ -1143,21 +1130,14 @@ function App() {
       void saveUiSettings(nextSettings).catch(() => showToast('默认空间保存失败'))
       return nextSettings
     })
-  }, [showToast])
-
-  const handleSelectGithub = useCallback((target: GithubContentView) => {
-    updateActiveContent(target)
-    if (!githubRefreshStartedRef.current && !isGithubLoading) {
-      void loadGithubRepositoryData(githubSettings.token)
-    }
-  }, [githubSettings.token, isGithubLoading, loadGithubRepositoryData, updateActiveContent])
+  }, [resetGithubRepositories, showToast])
 
   const handleAddGithubRepositoryType = useCallback(async (name: string) => {
     await persistGithubRepositoryTypes(addGithubRepositoryType(githubRepositoryTypesRef.current, name))
   }, [persistGithubRepositoryTypes])
 
   const handleAddAndAssignGithubRepositoryType = useCallback(async (
-    repository: GithubRepositoryData['starred'][number],
+    repository: GithubRepository,
     name: string,
   ) => {
     const now = new Date()
@@ -1191,7 +1171,7 @@ function App() {
   }, [persistGithubRepositoryTypes])
 
   const handleGithubRepositoryTypeAssignment = useCallback(async (
-    repository: GithubRepositoryData['starred'][number],
+    repository: GithubRepository,
     typeKey: string,
     selected: boolean,
   ) => {
@@ -1228,7 +1208,7 @@ function App() {
 
     setIsGithubListSyncing(true)
     try {
-      const data = await loadGithubRepositoryData(githubSettings.token)
+      const data = await loadGithubRepositoryData(githubSettings.token, 'starred')
       if (!data) {
         throw new Error('Github 仓库加载失败')
       }
@@ -1236,12 +1216,12 @@ function App() {
       const selectedTypes = selectGithubRepositoryTypesForLists(
         state,
         data.login,
-        data.starred,
+        data.repositories,
       )
       githubUserListSyncSourceRef.current = {
         state,
         login: data.login,
-        repositories: data.starred,
+        repositories: data.repositories,
       }
       setWorkspaceDialog({ type: 'sync-github-user-lists', selectedTypes })
     } catch (error) {
@@ -1791,12 +1771,12 @@ function App() {
         emailSettingsRef.current = savedEmailSettings
         setEmailSettings(savedEmailSettings)
         setZentaoSettings(savedZentaoSettings)
-        if (
-          savedGithubSettings.token
-          && cachedGithubData
-          && (!savedGithubSettings.login || cachedGithubData.login === savedGithubSettings.login)
-        ) {
-          setGithubData(cachedGithubData)
+        if (savedGithubSettings.token) {
+          setGithubDataByView(Object.fromEntries(
+            Object.entries(cachedGithubData).filter(([, data]) => (
+              !savedGithubSettings.login || data.login === savedGithubSettings.login
+            )),
+          ))
         }
         setWorkspaceError(null)
       } catch (error) {
@@ -1818,13 +1798,13 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!isReady || !isGithubActive || !githubSettings.token) {
+    if (!isReady || !githubView || !githubSettings.token) {
       return
     }
-    void loadGithubRepositoryData(githubSettings.token)
+    void loadGithubRepositoryData(githubSettings.token, githubView)
   }, [
     githubSettings.token,
-    isGithubActive,
+    githubView,
     isReady,
     loadGithubRepositoryData,
   ])
@@ -1909,7 +1889,7 @@ function App() {
           return
         }
         const [data, snapshot] = await Promise.all([
-          loadGithubRepositoryData(githubSettings.token),
+          loadGithubRepositoryData(githubSettings.token, 'starred'),
           refreshGithubUserLists(githubSettings.token),
         ])
         if (!data) {
@@ -1918,7 +1898,7 @@ function App() {
         const migrated = mergeGithubUserListsIntoRepositoryTypes(
           githubRepositoryTypesRef.current,
           snapshot,
-          data.starred,
+          data.repositories,
           githubRepositoryTypePreferenceRef.current,
         )
         await persistGithubRepositoryTypes(migrated)
@@ -3020,7 +3000,7 @@ function App() {
                         <button
                           type="button"
                           aria-current={activeContent === 'github-stars' ? 'page' : undefined}
-                          onClick={() => handleSelectGithub('github-stars')}
+                          onClick={() => updateActiveContent('github-stars')}
                           className={clsx(
                             'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
                             activeContent === 'github-stars'
@@ -3034,7 +3014,7 @@ function App() {
                         <button
                           type="button"
                           aria-current={activeContent === 'github-repos' ? 'page' : undefined}
-                          onClick={() => handleSelectGithub('github-repos')}
+                          onClick={() => updateActiveContent('github-repos')}
                           className={clsx(
                             'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[14px] font-medium transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
                             activeContent === 'github-repos'
@@ -3122,15 +3102,14 @@ function App() {
           </aside>
 
           <main id="main-content" className="h-screen min-h-0 overflow-hidden border-x border-black/7 bg-[var(--surface)]">
-            {isGithubActive && githubSettings.token ? (
+            {githubView && githubSettings.token ? (
               <GithubRepositoryView
                 key={activeContent}
-                view={activeContent === 'github-repos' ? 'owned' : 'starred'}
-                data={githubData}
-                error={githubError}
+                view={githubView}
+                data={githubData ?? null}
+                error={githubErrors[githubView] ?? null}
                 history={githubStarHistory}
-                isLoading={isGithubLoading}
-                refreshProgress={githubRefreshProgress}
+                refreshProgress={githubProgress[githubView]}
                 repositoryTypes={githubRepositoryTypes}
                 starredSort={uiSettings.githubStarredSort}
                 onAddRepositoryType={handleAddAndAssignGithubRepositoryType}
@@ -3138,7 +3117,7 @@ function App() {
                   void handleGithubRepositoryTypeAssignment(repository, typeKey, selected)
                 }}
                 onStarredSortChange={updateGithubStarredSort}
-                onRefresh={() => void loadGithubRepositoryData(githubSettings.token)}
+                onRefresh={() => void loadGithubRepositoryData(githubSettings.token, githubView)}
               />
             ) : activeContent === 'gitlab' && activeGitlabConfig ? (
               <GitlabProjectView

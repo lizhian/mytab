@@ -2,10 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import {
+  clearGithubRepositoryCache,
   createGithubUserList,
   deleteGithubUserList,
   fetchGithubRepositories,
   fetchGithubUserLists,
+  loadGithubRepositoryCache,
+  saveGithubRepositoryCache,
   updateGithubUserListsForRepository,
   validateGithubToken,
   type GithubRefreshProgress,
@@ -38,6 +41,34 @@ const repositoryNode = ({
     name: 'main',
     target: { committedDate: '2026-08-05T00:00:00Z' },
   },
+})
+
+test('GitHub Repos finishes while Stars is still loading', async (t) => {
+  const stars = Promise.withResolvers<void>()
+  const pageInfo = { endCursor: null, hasNextPage: false }
+  const fetch = t.mock.method(globalThis, 'fetch', async (_input: string, init?: RequestInit) => {
+    const { query } = JSON.parse(String(init?.body))
+    if (query.includes('query StarredRepositories')) {
+      await stars.promise
+      return Response.json({ data: { viewer: {
+        login: 'viewer', starredRepositories: { edges: [], pageInfo },
+      } } })
+    }
+    return Response.json({ data: { viewer: {
+      login: 'viewer',
+      repositories: { nodes: [repositoryNode({ id: 'owned' })], pageInfo },
+    } } })
+  })
+
+  const pending = fetchGithubRepositories('test-token', { view: 'starred' })
+  const repos = fetchGithubRepositories('test-token', { view: 'owned' })
+  const result = await Promise.race([repos, setImmediate(null)])
+  stars.resolve()
+  await Promise.all([pending, repos])
+
+  assert.ok(result, 'Repos was still waiting for Stars')
+  assert.equal(result.repositories[0].id, 'owned')
+  assert.equal(fetch.mock.callCount(), 2)
 })
 
 test('GitHub refresh parses Star totals and isolates individual Fork comparison failures', async () => {
@@ -107,20 +138,22 @@ test('GitHub refresh parses Star totals and isolates individual Fork comparison 
   }
 
   try {
-    const data = await fetchGithubRepositories('test-token')
-    assert.equal(data.starred[0].stargazerCount, 1234)
+    const stars = await fetchGithubRepositories('test-token', { view: 'starred' })
+    const { repositories } = await fetchGithubRepositories('test-token', { view: 'owned' })
+    assert.equal(stars.repositories[0].stargazerCount, 1234)
     assert.deepEqual(
-      { aheadBy: data.owned[0].aheadBy, behindBy: data.owned[0].behindBy },
+      { aheadBy: repositories[0].aheadBy, behindBy: repositories[0].behindBy },
       { aheadBy: 2, behindBy: 5 },
     )
-    assert.equal(data.owned[0].comparisonUnavailable, false)
-    assert.equal(data.owned[1].comparisonUnavailable, true)
+    assert.equal(repositories[0].comparisonUnavailable, false)
+    assert.equal(repositories[1].comparisonUnavailable, true)
   } finally {
     globalThis.fetch = originalFetch
   }
 })
 
 test('GitHub refresh reports each page and counts successful and failed Fork comparisons', async (t) => {
+  const starsProgress: GithubRefreshProgress[] = []
   const progress: GithubRefreshProgress[] = []
   const firstComparison = Promise.withResolvers<Response>()
   const secondComparison = Promise.withResolvers<Response>()
@@ -147,7 +180,7 @@ test('GitHub refresh reports each page and counts successful and failed Fork com
     const secondPage = variables.after !== null
     if (secondPage) {
       assert.equal(variables.after, stage)
-      assert.deepEqual(progress.at(-1)?.[stage], { status: 'loading', loaded: 1, total: 2 })
+      assert.deepEqual((starred ? starsProgress : progress).at(-1)?.repositories, { status: 'loading', loaded: 1, total: 2 })
     }
     const pageInfo = { endCursor: secondPage ? null : stage, hasNextPage: !secondPage }
     const repositories = starred
@@ -171,14 +204,13 @@ test('GitHub refresh reports each page and counts successful and failed Fork com
     return Response.json({ data: { viewer: { login: 'viewer', ...repositories } } })
   })
 
-  const refresh = fetchGithubRepositories('test-token', { onProgress: (value) => progress.push(value) })
-  assert.deepEqual(progress, [{
-    starred: { status: 'loading', loaded: 0 },
-    owned: { status: 'loading', loaded: 0 },
-    forks: { status: 'pending', completed: 0, total: 0 },
-  }])
+  const refresh = fetchGithubRepositories('test-token', { view: 'owned', onProgress: (value) => progress.push(value) })
+  const stars = fetchGithubRepositories('test-token', { view: 'starred', onProgress: (value) => starsProgress.push(value) })
+  const initial = { repositories: { status: 'loading', loaded: 0 } }
+  assert.deepEqual(progress, [initial])
+  assert.deepEqual(starsProgress, [initial])
 
-  await setImmediate()
+  const starsResult = await Promise.race([stars, setImmediate(null)])
   const requestsBeforeFirstCompletion = fetch.mock.callCount()
   const beforeFirstCompletion = progress.at(-1)?.forks
   firstComparison.resolve(Response.json({ ahead_by: 2, behind_by: 5 }))
@@ -194,23 +226,17 @@ test('GitHub refresh reports each page and counts successful and failed Fork com
   assert.deepEqual(afterFirstCompletion, {
     status: 'loading', completed: 1, total: 2, currentRepository: 'viewer/fork-failed',
   })
-  assert.deepEqual(data.owned.map((repository) => repository.comparisonUnavailable), [false, true])
-  const done = { status: 'done', loaded: 2, total: 2 }
-  assert.equal(progress.length, 9)
-  for (const stage of ['starred', 'owned'] as const) {
-    const changes = progress.filter((value, index) => index > 0
-      && value[stage].loaded !== progress[index - 1][stage].loaded)
-    assert.deepEqual(changes.map((value) => value[stage]), [
-      { status: 'loading', loaded: 1, total: 2 },
-      done,
-    ])
-  }
-  for (const stage of ['starred', 'owned', 'forks'] as const) {
-    assert.equal(new Set(progress.map((value) => value[stage])).size, progress.length)
-  }
-  assert.ok(progress.slice(0, 5).every(({ forks }) => forks.status === 'pending'))
-  const comparisons = progress.slice(5)
-  assert.ok(comparisons.every(({ starred, owned }) => starred.status === 'done' && owned.status === 'done'))
+  assert.deepEqual(data.repositories.map((repository) => repository.comparisonUnavailable), [false, true])
+  assert.ok(starsResult, 'Stars was still waiting for Fork comparisons')
+  assert.equal(starsResult.repositories.length, 2)
+  assert.deepEqual(starsProgress, [
+    initial,
+    { repositories: { status: 'loading', loaded: 1, total: 2 } },
+    { repositories: { status: 'done', loaded: 2, total: 2 } },
+  ])
+  assert.deepEqual(progress.slice(0, 3), starsProgress)
+  const comparisons = progress.slice(3)
+  assert.ok(comparisons.every(({ repositories }) => repositories.status === 'done'))
   assert.deepEqual(comparisons.map(({ forks }) => forks), [
     { status: 'loading', completed: 0, total: 2, currentRepository: 'viewer/fork-ok' },
     beforeFirstCompletion,
@@ -227,22 +253,17 @@ test('GitHub refresh keeps currentRepository while duplicate-named Fork comparis
   const secondComparison = Promise.withResolvers<Response>()
   let comparisonCalls = 0
   const pageInfo = { endCursor: null, hasNextPage: false }
-  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
     if (String(input).endsWith('/graphql')) {
-      const { query } = JSON.parse(String(init?.body)) as { query: string }
-      return Response.json({
-        data: {
-          viewer: query.includes('query StarredRepositories')
-            ? { login: 'viewer', starredRepositories: { totalCount: 0, edges: [], pageInfo } }
-            : { login: 'viewer', repositories: { totalCount: 2, nodes: [duplicateFork, duplicateFork], pageInfo } },
-        },
-      })
+      return Response.json({ data: { viewer: {
+        login: 'viewer', repositories: { totalCount: 2, nodes: [duplicateFork, duplicateFork], pageInfo },
+      } } })
     }
     comparisonCalls += 1
     return comparisonCalls === 1 ? firstComparison.promise : secondComparison.promise
   })
 
-  const refresh = fetchGithubRepositories('test-token', { onProgress: (value) => progress.push(value) })
+  const refresh = fetchGithubRepositories('test-token', { view: 'owned', onProgress: (value) => progress.push(value) })
   await setImmediate()
   firstComparison.resolve(Response.json({ ahead_by: 1, behind_by: 0 }))
   await setImmediate()
@@ -274,8 +295,9 @@ test('GitHub refresh stops reporting progress after a pagination request fails',
       : ownedResponse.promise
   })
 
+  const repos = fetchGithubRepositories('test-token', { view: 'owned' })
   await assert.rejects(
-    fetchGithubRepositories('test-token', { onProgress: (value) => progress.push(value) }),
+    fetchGithubRepositories('test-token', { view: 'starred', onProgress: (value) => progress.push(value) }),
     /Starred pagination failed/,
   )
   assert.equal(fetch.mock.callCount(), 2)
@@ -284,8 +306,7 @@ test('GitHub refresh stops reporting progress after a pagination request fails',
     login: 'viewer',
     repositories: { nodes: [], pageInfo: { endCursor: null, hasNextPage: false } },
   } } }))
-  await setImmediate()
-
+  assert.deepEqual((await repos).repositories, [])
   assert.equal(progress.length, countAtRejection)
 })
 
@@ -294,19 +315,53 @@ test('GitHub refresh reports completion without totals or Fork comparisons', asy
   const pageInfo = { endCursor: null, hasNextPage: false }
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { viewer: {
     login: 'viewer',
-    starredRepositories: { edges: [], pageInfo },
     repositories: { nodes: [], pageInfo },
   } } }))
 
-  await fetchGithubRepositories('test-token', { onProgress: (value) => progress.push(value) })
+  await fetchGithubRepositories('test-token', { view: 'owned', onProgress: (value) => progress.push(value) })
 
-  assert.equal(fetch.mock.callCount(), 2)
-  assert.deepEqual(progress.map(({ forks }) => forks.status), ['pending', 'pending', 'pending', 'done'])
+  assert.equal(fetch.mock.callCount(), 1)
   assert.deepEqual(progress.at(-1), {
-    starred: { status: 'done', loaded: 0 },
-    owned: { status: 'done', loaded: 0 },
+    repositories: { status: 'done', loaded: 0 },
     forks: { status: 'done', completed: 0, total: 0 },
   })
+})
+
+test('GitHub caches load legacy lists and update each view independently', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
+  const stored: Record<string, unknown> = {
+    'mytab.githubRepositories.v1': {
+      login: 'viewer', fetchedAt: 1,
+      starred: [repositoryNode({ id: 'star' })], owned: [repositoryNode({ id: 'repo' })],
+    },
+  }
+  const local = {
+    get: async (keys: string[]) => Object.fromEntries(keys.map((key) => [key, stored[key]])),
+    set: async (items: Record<string, unknown>) => Object.assign(stored, items),
+    remove: async (keys: string | string[]) => [keys].flat().forEach((key) => delete stored[key]),
+  }
+  Object.defineProperty(globalThis, 'chrome', { configurable: true, value: { storage: { local } } })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'chrome', original)
+    else Reflect.deleteProperty(globalThis, 'chrome')
+  })
+
+  const write = t.mock.method(local, 'set')
+  write.mock.mockImplementationOnce(async () => { throw new Error('Storage unavailable') })
+  const legacy = await loadGithubRepositoryCache()
+  assert.ok(stored['mytab.githubRepositories.v1'])
+  assert.equal(legacy.owned?.repositories[0].id, 'repo')
+  assert.equal(legacy.starred?.repositories[0].id, 'star')
+  assert.deepEqual(await loadGithubRepositoryCache(), legacy)
+  assert.equal(stored['mytab.githubRepositories.v1'], undefined)
+  const empty = { login: 'viewer', fetchedAt: 2, repositories: [] }
+  await saveGithubRepositoryCache('owned', empty)
+  assert.deepEqual(await loadGithubRepositoryCache(), { starred: legacy.starred, owned: empty })
+  const updated = { ...empty, fetchedAt: 3 }
+  await saveGithubRepositoryCache('starred', updated)
+  assert.deepEqual(await loadGithubRepositoryCache(), { starred: updated, owned: empty })
+  await clearGithubRepositoryCache()
+  assert.deepEqual(await loadGithubRepositoryCache(), {})
 })
 
 test('GitHub GraphQL retries one 502 response and returns the retry result', async () => {

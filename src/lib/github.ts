@@ -1,5 +1,9 @@
 const GITHUB_SETTINGS_KEY = 'mytab.github.v1'
-const GITHUB_REPOSITORY_CACHE_KEY = 'mytab.githubRepositories.v1'
+const LEGACY_REPOSITORY_CACHE_KEY = 'mytab.githubRepositories.v1'
+const GITHUB_REPOSITORY_CACHE_KEYS = {
+  starred: 'mytab.githubRepositories.starred.v1',
+  owned: 'mytab.githubRepositories.owned.v1',
+}
 const GITHUB_GRAPHQL_URL = 'https://api.github.com/graphql'
 const GITHUB_REST_URL = 'https://api.github.com'
 const GITHUB_HOST_PERMISSION = 'https://api.github.com/*'
@@ -33,26 +37,22 @@ export type GithubRepository = {
   }
 }
 
+export type GithubViewMode = 'starred' | 'owned'
+
 export type GithubRepositoryData = {
   login: string
   fetchedAt: number
-  starred: GithubRepository[]
-  owned: GithubRepository[]
+  repositories: GithubRepository[]
 }
 
 export type GithubRefreshProgress = {
-  starred: {
+  repositories: {
     status: 'loading' | 'done'
     loaded: number
     total?: number
   }
-  owned: {
+  forks?: {
     status: 'loading' | 'done'
-    loaded: number
-    total?: number
-  }
-  forks: {
-    status: 'pending' | 'loading' | 'done'
     completed: number
     total: number
     currentRepository?: string
@@ -329,40 +329,48 @@ export async function clearGithubSettings() {
   await chrome.storage.local.remove(GITHUB_SETTINGS_KEY)
 }
 
-export async function loadGithubRepositoryCache(): Promise<GithubRepositoryData | null> {
+export async function loadGithubRepositoryCache(): Promise<Partial<Record<GithubViewMode, GithubRepositoryData>>> {
   if (!hasChromeStorage()) {
-    return null
+    return {}
   }
 
   try {
-    const stored = (await chrome.storage.local.get(GITHUB_REPOSITORY_CACHE_KEY))[GITHUB_REPOSITORY_CACHE_KEY]
-    if (!isRecord(stored) || typeof stored.login !== 'string' || typeof stored.fetchedAt !== 'number') {
-      return null
+    const keys = GITHUB_REPOSITORY_CACHE_KEYS
+    const stored = await chrome.storage.local.get([...Object.values(keys), LEGACY_REPOSITORY_CACHE_KEY])
+    const legacy = stored[LEGACY_REPOSITORY_CACHE_KEY]
+    const cache: Partial<Record<GithubViewMode, GithubRepositoryData>> = {}
+    const migrated: Record<string, GithubRepositoryData> = {}
+    for (const view of ['starred', 'owned'] as const) {
+      const current = stored[keys[view]]
+      const entry = current ?? legacy
+      if (!isRecord(entry) || typeof entry.login !== 'string' || typeof entry.fetchedAt !== 'number') {
+        continue
+      }
+      const repositories = parseCachedRepositories(current ? entry.repositories : entry[view])
+      if (repositories) {
+        cache[view] = { login: entry.login, fetchedAt: entry.fetchedAt, repositories }
+        if (!current) {
+          migrated[keys[view]] = cache[view]
+        }
+      }
     }
-
-    const starred = parseCachedRepositories(stored.starred)
-    const owned = parseCachedRepositories(stored.owned)
-    if (!starred || !owned) {
-      return null
+    if (legacy) {
+      await chrome.storage.local.set(migrated)
+        .then(() => chrome.storage.local.remove(LEGACY_REPOSITORY_CACHE_KEY))
+        .catch(() => undefined)
     }
-
-    return {
-      login: stored.login,
-      fetchedAt: stored.fetchedAt,
-      starred,
-      owned,
-    }
+    return cache
   } catch {
-    return null
+    return {}
   }
 }
 
-export async function saveGithubRepositoryCache(data: GithubRepositoryData) {
+export async function saveGithubRepositoryCache(view: GithubViewMode, data: GithubRepositoryData) {
   if (!hasChromeStorage()) {
     return
   }
 
-  await chrome.storage.local.set({ [GITHUB_REPOSITORY_CACHE_KEY]: data })
+  await chrome.storage.local.set({ [GITHUB_REPOSITORY_CACHE_KEYS[view]]: data })
 }
 
 export async function clearGithubRepositoryCache() {
@@ -370,7 +378,7 @@ export async function clearGithubRepositoryCache() {
     return
   }
 
-  await chrome.storage.local.remove(GITHUB_REPOSITORY_CACHE_KEY)
+  await chrome.storage.local.remove([...Object.values(GITHUB_REPOSITORY_CACHE_KEYS), LEGACY_REPOSITORY_CACHE_KEY])
 }
 
 export async function requestGithubHostPermission() {
@@ -393,53 +401,23 @@ export async function validateGithubToken(token: string) {
 
 export async function fetchGithubRepositories(
   token: string,
-  options?: {
+  { view, onProgress }: {
+    view: GithubViewMode
     onProgress?: (progress: GithubRefreshProgress) => void
   },
 ): Promise<GithubRepositoryData> {
-  const progress: GithubRefreshProgress = {
-    starred: { status: 'loading', loaded: 0 },
-    owned: { status: 'loading', loaded: 0 },
-    forks: { status: 'pending', completed: 0, total: 0 },
-  }
-  let settled = false
-  const reportProgress = () => {
-    if (settled) {
-      return
-    }
-    options?.onProgress?.({
-      starred: { ...progress.starred },
-      owned: { ...progress.owned },
-      forks: { ...progress.forks },
-    })
+  const reportPage = (repositories: GithubRefreshProgress['repositories']) => onProgress?.({ repositories })
+  reportPage({ status: 'loading', loaded: 0 })
+  if (view === 'starred') {
+    const result = await fetchAllStarredRepositories(token, reportPage)
+    return { ...result, fetchedAt: Date.now() }
   }
 
-  try {
-    reportProgress()
-    const [starredResult, ownedResult] = await Promise.all([
-      fetchAllStarredRepositories(token, (starred) => {
-        progress.starred = starred
-        reportProgress()
-      }),
-      fetchAllOwnedRepositories(token, (owned) => {
-        progress.owned = owned
-        reportProgress()
-      }),
-    ])
-    const ownedRepositories = await addForkComparisons(token, ownedResult.repositories, (forks) => {
-      progress.forks = forks
-      reportProgress()
-    })
-
-    return {
-      login: starredResult.login || ownedResult.login,
-      fetchedAt: Date.now(),
-      starred: starredResult.repositories,
-      owned: ownedRepositories,
-    }
-  } finally {
-    settled = true
-  }
+  const { login, repositories } = await fetchAllOwnedRepositories(token, reportPage)
+  const compared = await addForkComparisons(token, repositories, (forks) => {
+    onProgress?.({ repositories: { status: 'done', loaded: repositories.length }, forks })
+  })
+  return { login, fetchedAt: Date.now(), repositories: compared }
 }
 
 export async function fetchGithubUserLists(token: string): Promise<GithubUserListData> {
@@ -607,7 +585,7 @@ function toGithubUserList(list: UserListNode): GithubUserList {
 
 async function fetchAllStarredRepositories(
   token: string,
-  onProgress: (progress: GithubRefreshProgress['starred']) => void,
+  onProgress: (progress: GithubRefreshProgress['repositories']) => void,
 ) {
   const repositories: GithubRepository[] = []
   let login: string
@@ -640,7 +618,7 @@ async function fetchAllStarredRepositories(
 
 async function fetchAllOwnedRepositories(
   token: string,
-  onProgress: (progress: GithubRefreshProgress['owned']) => void,
+  onProgress: (progress: GithubRefreshProgress['repositories']) => void,
 ) {
   const repositories: GithubRepository[] = []
   let login: string
@@ -690,7 +668,7 @@ function toGithubRepository(repository: RepositoryNode): GithubRepository {
 async function addForkComparisons(
   token: string,
   repositories: GithubRepository[],
-  onProgress: (progress: GithubRefreshProgress['forks']) => void,
+  onProgress: (progress: NonNullable<GithubRefreshProgress['forks']>) => void,
 ) {
   const nextRepositories = repositories.map((repository) => (
     repository.isFork && repository.parent

@@ -33,6 +33,7 @@ import type {
   GithubRepository,
   GithubRepositoryData,
   GithubSettings,
+  GithubViewMode,
 } from './lib/github'
 import {
   calculateTwentyFourHourStarChange,
@@ -48,7 +49,6 @@ import {
 import { fallbackEmojiForKey, repositoryTypeToneForKey } from './lib/visual-identity'
 import type { GithubStarredSort } from './lib/persistence'
 
-type GithubViewMode = 'starred' | 'owned'
 type SortDirection = 'asc' | 'desc'
 type StarredSortField = 'name' | 'stargazerCount' | 'trend' | 'starredAt' | 'lastCommitAt'
 type OwnedSortField = 'name' | 'lastCommitAt'
@@ -94,7 +94,6 @@ export function GithubRepositoryView({
   data,
   error,
   history,
-  isLoading,
   onAddRepositoryType,
   onRepositoryTypeChange,
   onRefresh,
@@ -107,16 +106,16 @@ export function GithubRepositoryView({
   data: GithubRepositoryData | null
   error: string | null
   history: GithubStarHistory
-  isLoading: boolean
   onAddRepositoryType: (repository: GithubRepository, name: string) => Promise<void>
   onRepositoryTypeChange: (repository: GithubRepository, typeKey: string, selected: boolean) => void
   onRefresh: () => void
   onStarredSortChange: (sort: GithubStarredSort) => void
-  refreshProgress?: GithubRefreshProgress | null
+  refreshProgress?: GithubRefreshProgress
   repositoryTypes: GithubRepositoryTypeState
   starredSort: GithubStarredSort
   view: GithubViewMode
 }) {
+  const isLoading = !!refreshProgress
   const isStarredView = view === 'starred'
   const viewTitle = isStarredView ? 'Github Stars' : 'Github Repos'
   const [ownedSort, setOwnedSort] = useState<OwnedSort>({ field: 'lastCommitAt', direction: 'desc' })
@@ -133,7 +132,7 @@ export function GithubRepositoryView({
     }
     const currentTime = new Date(now)
     return new Map(
-      (data?.starred ?? []).map((repository) => [
+      (data?.repositories ?? []).map((repository) => [
         repository.id,
         calculateTwentyFourHourStarChange(
           getGithubRepositoryStarSamples(history, data?.login ?? '', repository.id),
@@ -167,12 +166,12 @@ export function GithubRepositoryView({
 
     const sortedRepositories = isStarredView
       ? sortGithubRepositories(
-          data.starred,
+          data.repositories,
           starredSort.field,
           starredSort.direction,
           starredTrendChanges,
         )
-      : sortGithubRepositories(data.owned, ownedSort.field, ownedSort.direction)
+      : sortGithubRepositories(data.repositories, ownedSort.field, ownedSort.direction)
 
     const normalizedQuery = searchQuery.trim().toLowerCase()
     return normalizedQuery
@@ -183,15 +182,15 @@ export function GithubRepositoryView({
         ))
       : sortedRepositories
   }, [data, isStarredView, ownedSort, repositoryTypeSearchTextById, searchQuery, starredSort, starredTrendChanges])
-  const starredRepositories = data?.starred ?? []
-  const totalRepositoryCount = isStarredView ? starredRepositories.length : (data?.owned.length ?? 0)
+  const allRepositories = data?.repositories ?? []
+  const totalRepositoryCount = allRepositories.length
   const profileUrl = data?.login
     ? isStarredView
       ? `https://github.com/stars/${encodeURIComponent(data.login)}`
       : `https://github.com/${encodeURIComponent(data.login)}?tab=repositories`
     : ''
   const expandedRepositoryCount = isStarredView
-    ? starredRepositories.reduce(
+    ? allRepositories.reduce(
         (count, repository) => count + (expandedRepositoryIds.has(repository.id) ? 1 : 0),
         0,
       )
@@ -279,9 +278,9 @@ export function GithubRepositoryView({
                 type="button"
                 aria-label="展开所有关注仓库"
                 title="展开所有"
-                disabled={starredRepositories.length === 0 || expandedRepositoryCount === starredRepositories.length}
+                disabled={allRepositories.length === 0 || expandedRepositoryCount === allRepositories.length}
                 onClick={() => {
-                  const repositoryIds = new Set(starredRepositories.map((repository) => repository.id))
+                  const repositoryIds = new Set(allRepositories.map((repository) => repository.id))
                   setRenderedRepositoryDetailIds(repositoryIds)
                   setExpandedRepositoryIds(repositoryIds)
                 }}
@@ -308,9 +307,9 @@ export function GithubRepositoryView({
       <div className="scrollbar-thin min-h-0 flex-1 overflow-auto px-4 pb-3 pt-3">
         <div aria-live="polite" className="sr-only">
           {isLoading
-            ? refreshProgress?.forks.status === 'loading'
+            ? refreshProgress.forks?.status === 'loading'
               ? '正在对比 Fork 仓库'
-              : refreshProgress?.forks.status === 'done'
+              : refreshProgress.repositories.status === 'done'
                 ? '仓库已获取，正在保存'
                 : '正在加载 Github 仓库'
             : error
@@ -381,8 +380,8 @@ export function GithubRepositoryView({
         )}
       </div>
 
-      {isLoading ? (
-        <GithubRefreshStatusBar progress={refreshProgress ?? null} />
+      {refreshProgress ? (
+        <GithubRefreshStatusBar view={view} progress={refreshProgress} />
       ) : null}
     </div>
   )
@@ -390,20 +389,17 @@ export function GithubRepositoryView({
 
 function GithubRefreshStatusBar({
   progress,
+  view,
 }: {
-  progress: GithubRefreshProgress | null
+  progress: GithubRefreshProgress
+  view: GithubViewMode
 }) {
-  const starred = progress?.starred ?? { status: 'loading' as const, loaded: 0 }
-  const owned = progress?.owned ?? { status: 'loading' as const, loaded: 0 }
-  const forks = progress?.forks ?? { status: 'pending' as const, completed: 0, total: 0 }
-
-  const metrics = calculateGithubRefreshMetrics(starred, owned, forks)
-  const percent = metrics
-    ? Math.min(
-        starred.status === 'done' && owned.status === 'done' && forks.status === 'done' ? 100 : 99,
-        Math.round((metrics.value / metrics.max) * 100),
-      )
-    : null
+  const { repositories, forks } = progress
+  const total = repositories.status === 'done' ? repositories.loaded : repositories.total
+  const max = total === undefined ? 0 : total + (forks?.total ?? 0)
+  const value = repositories.loaded + (forks?.completed ?? 0)
+  const done = repositories.status === 'done' && (view === 'starred' || forks?.status === 'done')
+  const percent = max > 0 ? Math.min(done ? 100 : 99, Math.round((value / max) * 100)) : null
 
   return (
     <div className="shrink-0 border-t border-black/6 bg-[var(--surface-muted)] px-4 py-2 text-[12px] text-[var(--text)]">
@@ -415,16 +411,11 @@ function GithubRefreshStatusBar({
 
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 [font-variant-numeric:tabular-nums]">
           <GithubRefreshStageItem
-            label="关注仓库"
-            status={starred.status}
-            detail={formatRepositoryCountProgress(starred.loaded, starred.total, starred.status)}
+            label={view === 'starred' ? '关注仓库' : '我的仓库'}
+            status={repositories.status}
+            detail={formatRepositoryCountProgress(repositories.loaded, repositories.total, repositories.status)}
           />
-          <GithubRefreshStageItem
-            label="我的仓库"
-            status={owned.status}
-            detail={formatRepositoryCountProgress(owned.loaded, owned.total, owned.status)}
-          />
-          {forks.total > 0 || forks.status === 'loading' ? (
+          {forks && forks.total > 0 ? (
             <GithubRefreshStageItem
               label="Fork 对比"
               status={forks.status}
@@ -444,8 +435,8 @@ function GithubRefreshStatusBar({
       <progress
         className="github-refresh-progress mt-1.5 block h-1 w-full"
         aria-label="Github 仓库刷新进度"
-        max={metrics?.max}
-        value={metrics?.value}
+        max={max || undefined}
+        value={max ? Math.min(value, done ? max : max - 1) : undefined}
       />
     </div>
   )
@@ -460,7 +451,7 @@ function GithubRefreshStageItem({
   detail: string
   extra?: string
   label: string
-  status: 'pending' | 'loading' | 'done'
+  status: 'loading' | 'done'
 }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
@@ -468,10 +459,7 @@ function GithubRefreshStageItem({
         <Check className="size-3 shrink-0 text-emerald-600" aria-hidden="true" />
       ) : (
         <span
-          className={clsx(
-            'size-1.5 shrink-0 rounded-full',
-            status === 'loading' ? 'bg-[var(--accent)]' : 'bg-black/20',
-          )}
+          className="size-1.5 shrink-0 rounded-full bg-[var(--accent)]"
           aria-hidden="true"
         />
       )}
@@ -506,41 +494,6 @@ function formatRepositoryCountProgress(
     return `${loaded.toLocaleString()}`
   }
   return '获取中…'
-}
-
-function calculateGithubRefreshMetrics(
-  starred: GithubRefreshProgress['starred'],
-  owned: GithubRefreshProgress['owned'],
-  forks: GithubRefreshProgress['forks'],
-) {
-  if (forks.status === 'pending') {
-    return null
-  }
-
-  const starredTotal = starred.status === 'done'
-    ? Math.max(starred.loaded, starred.total ?? starred.loaded)
-    : starred.total
-  const ownedTotal = owned.status === 'done'
-    ? Math.max(owned.loaded, owned.total ?? owned.loaded)
-    : owned.total
-
-  if (starredTotal === undefined || ownedTotal === undefined) {
-    return null
-  }
-
-  const forkTotal = forks.total
-  const forkCompleted = Math.min(forks.completed, forkTotal)
-  const max = starredTotal + ownedTotal + forkTotal
-  if (max <= 0) {
-    return null
-  }
-
-  const rawValue = Math.min(starred.loaded, starredTotal) + Math.min(owned.loaded, ownedTotal) + forkCompleted
-  const allDone = starred.status === 'done' && owned.status === 'done' && forks.status === 'done'
-  return {
-    max,
-    value: allDone ? max : Math.min(rawValue, Math.max(0, max - 1)),
-  }
 }
 
 function StarredRepositoryTable({
