@@ -5,8 +5,9 @@ import {
   ExternalLink,
   RefreshCw,
 } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
+  fetchZentaoBugDetail,
   isZentaoConfigured,
   normalizeZentaoBaseUrl,
   type ZentaoBug,
@@ -15,6 +16,16 @@ import {
 } from './lib/zentao'
 import { formatExactTime, formatRelativeTime, useMinuteClock } from './lib/inbox-time'
 import { SwitchIndicator } from './SwitchIndicator'
+import { ZentaoBugDetail } from './ZentaoDetail'
+
+type BugPreviewState = {
+  bug: ZentaoBug
+  filterKey: string
+  srcDoc: string | null
+  error: string | null
+  isLoading: boolean
+  loadNonce: number
+}
 
 export function ZentaoBugView({
   assignedToMeOnly,
@@ -38,6 +49,85 @@ export function ZentaoBugView({
   settings: ZentaoSettings
 }) {
   const now = useMinuteClock()
+  const filterKey = `${assignedToMeOnly ? 1 : 0}:${resolvedByMeOnly ? 1 : 0}`
+
+  const [preview, setPreview] = useState<BugPreviewState | null>(null)
+
+  const mountedRef = useRef(true)
+  const detailAbortRef = useRef<AbortController | null>(null)
+  const detailRequestIdRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      detailAbortRef.current?.abort()
+      detailAbortRef.current = null
+      detailRequestIdRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    // Abort any in-flight detail fetch when filter changes so stale responses never flash.
+    detailAbortRef.current?.abort()
+    detailAbortRef.current = null
+    detailRequestIdRef.current += 1
+  }, [filterKey])
+
+  const activePreview = preview && preview.filterKey === filterKey ? preview : null
+  const activeBug = activePreview
+    ? (bugs?.find((item) => item.id === activePreview.bug.id) ?? activePreview.bug)
+    : null
+  const selectedBugId = activeBug?.id ?? null
+
+  const closePreview = useCallback(() => {
+    detailAbortRef.current?.abort()
+    detailAbortRef.current = null
+    detailRequestIdRef.current += 1
+    setPreview(null)
+  }, [])
+
+  const openBug = useCallback((bug: ZentaoBug) => {
+    detailAbortRef.current?.abort()
+    const controller = new AbortController()
+    detailAbortRef.current = controller
+    const requestId = ++detailRequestIdRef.current
+
+    setPreview({
+      bug,
+      filterKey,
+      srcDoc: null,
+      error: null,
+      isLoading: true,
+      loadNonce: requestId,
+    })
+
+    void fetchZentaoBugDetail(settings, bug.id, controller.signal)
+      .then((html) => {
+        if (!mountedRef.current || detailRequestIdRef.current !== requestId || controller.signal.aborted) {
+          return
+        }
+        setPreview((current) => (
+          current && current.loadNonce === requestId
+            ? { ...current, srcDoc: html, isLoading: false, error: null }
+            : current
+        ))
+      })
+      .catch((loadError: unknown) => {
+        if (!mountedRef.current || detailRequestIdRef.current !== requestId || controller.signal.aborted) {
+          return
+        }
+        setPreview((current) => (
+          current && current.loadNonce === requestId
+            ? {
+                ...current,
+                isLoading: false,
+                error: loadError instanceof Error ? loadError.message : 'Bug 详情加载失败',
+              }
+            : current
+        ))
+      })
+  }, [filterKey, settings])
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden font-medium">
@@ -58,7 +148,10 @@ export function ZentaoBugView({
                   ? `切换为仅显示指派给 ${settings.account} 的未解决 Bug`
                   : '显示全部未解决 Bug'
             }
-            onClick={() => onAssignedToMeOnlyChange(!assignedToMeOnly)}
+            onClick={() => {
+              closePreview()
+              onAssignedToMeOnlyChange(!assignedToMeOnly)
+            }}
             className={clsx(
               'inline-flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-[12px] transition-[background-color,color] duration-150 hover:bg-[var(--panel)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
               assignedToMeOnly
@@ -78,7 +171,10 @@ export function ZentaoBugView({
                 ? `仅显示由 ${settings.account} 解决的 Bug`
                 : `切换为仅显示由 ${settings.account} 解决的 Bug`
             }
-            onClick={() => onResolvedByMeOnlyChange(!resolvedByMeOnly)}
+            onClick={() => {
+              closePreview()
+              onResolvedByMeOnlyChange(!resolvedByMeOnly)
+            }}
             className={clsx(
               'inline-flex h-8 shrink-0 items-center gap-2 rounded-md px-2 text-[12px] transition-[background-color,color] duration-150 hover:bg-[var(--panel)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
               resolvedByMeOnly
@@ -118,118 +214,168 @@ export function ZentaoBugView({
           : ''}
       </div>
 
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3 [scrollbar-gutter:stable]">
-        {error ? (
-          <div
-            role="alert"
-            className="mb-3 flex items-start justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[13px] leading-5 text-red-800"
-          >
-            <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
-            <button
-              type="button"
-              onClick={onRefresh}
-              className="shrink-0 rounded-md px-2 py-0.5 font-medium transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+      <section
+        aria-label="禅道 Bug 列表"
+        className="relative scrollbar-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3 [scrollbar-gutter:stable]"
+      >
+          {error ? (
+            <div
+              role="alert"
+              className="mb-3 flex items-start justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[13px] leading-5 text-red-800"
             >
-              重试
-            </button>
-          </div>
-        ) : null}
+              <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="shrink-0 rounded-md px-2 py-0.5 font-medium transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+              >
+                重试
+              </button>
+            </div>
+          ) : null}
 
-        {bugs === null && !error ? (
-          <div className="flex min-h-[260px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] text-[13px] text-[var(--muted)]">
-            {isLoading && <RefreshCw className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-            {isLoading
-              ? (resolvedByMeOnly ? '正在加载由我解决的 Bug' : '正在加载未解决 Bug')
-              : '暂未获取到数据'}
-          </div>
-        ) : bugs !== null && bugs.length === 0 ? (
-          <div className="flex min-h-[260px] flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-black/10 bg-[var(--panel)] px-5 text-center text-[13px] text-[var(--muted)]">
-            <CheckCircle2 className="size-5 text-[var(--muted)]" aria-hidden="true" />
-            <span>
-              {resolvedByMeOnly
-                ? '暂无由当前账号解决的 Bug'
-                : assignedToMeOnly
-                  ? '暂无指派给当前账号的未解决 Bug'
-                  : '暂无未解决 Bug'}
-            </span>
-          </div>
-        ) : bugs !== null && bugs.length > 0 ? (
-          <ul className="divide-y divide-black/6 border-y border-black/6">
-            {bugs.map((bug) => {
-              const priority = formatPriority(bug.priority)
-              const rawTime = resolvedByMeOnly ? bug.resolvedDate : bug.openedDate
-              const displayTime = rawTime?.trim().replace(' ', 'T') ?? ''
-              const hasValidTime = Boolean(displayTime && Number.isFinite(Date.parse(displayTime)))
-              return (
-                <li key={bug.id}>
-                  <a
-                    href={bug.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="group flex flex-col gap-1 px-2.5 py-2.5 transition-colors duration-150 hover:bg-[var(--surface-muted)] focus-visible:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/35"
+          {bugs === null && !error ? (
+            <div className="flex min-h-[260px] items-center justify-center rounded-md border border-dashed border-black/10 bg-[var(--panel)] text-[13px] text-[var(--muted)]">
+              {isLoading && <RefreshCw className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+              {isLoading
+                ? (resolvedByMeOnly ? '正在加载由我解决的 Bug' : '正在加载未解决 Bug')
+                : '暂未获取到数据'}
+            </div>
+          ) : bugs !== null && bugs.length === 0 ? (
+            <div className="flex min-h-[260px] flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-black/10 bg-[var(--panel)] px-5 text-center text-[13px] text-[var(--muted)]">
+              <CheckCircle2 className="size-5 text-[var(--muted)]" aria-hidden="true" />
+              <span>
+                {resolvedByMeOnly
+                  ? '暂无由当前账号解决的 Bug'
+                  : assignedToMeOnly
+                    ? '暂无指派给当前账号的未解决 Bug'
+                    : '暂无未解决 Bug'}
+              </span>
+            </div>
+          ) : bugs !== null && bugs.length > 0 ? (
+            <ul className="divide-y divide-black/6 border-y border-black/6">
+              {bugs.map((bug) => {
+                const priority = formatPriority(bug.priority)
+                const rawTime = resolvedByMeOnly ? bug.resolvedDate : bug.openedDate
+                const displayTime = rawTime?.trim().replace(' ', 'T') ?? ''
+                const hasValidTime = Boolean(displayTime && Number.isFinite(Date.parse(displayTime)))
+                const isSelected = selectedBugId === bug.id
+                return (
+                  <li
+                    key={bug.id}
+                    className={clsx(
+                      'group flex items-stretch transition-colors duration-150',
+                      isSelected
+                        ? 'bg-[var(--nav-active)]'
+                        : 'hover:bg-[var(--surface-muted)] focus-within:bg-[var(--surface-muted)]',
+                    )}
                   >
-                    <div className="flex min-w-0 items-start gap-2">
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                        <span
-                          title={priority.title}
-                          className={clsx(
-                            'shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none [font-variant-numeric:tabular-nums]',
-                            priority.className,
-                          )}
-                        >
-                          <span className="sr-only">优先级 </span>
-                          {priority.label}
-                        </span>
-                        <span className="shrink-0 text-[12px] font-medium text-[var(--muted)] [font-variant-numeric:tabular-nums]">
-                          #{bug.id}
-                        </span>
-                        <span className="shrink-0 rounded bg-[var(--panel)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--muted)] [font-variant-numeric:tabular-nums]">
-                          产品 #{bug.productId}
-                        </span>
-                        {bug.productName && (
-                          <span className="min-w-0 text-[12px] font-normal text-[var(--muted)] [overflow-wrap:anywhere]">
-                            {bug.productName}
-                          </span>
-                        )}
-                        {!assignedToMeOnly && (
-                          <span className="min-w-0 rounded bg-[var(--panel)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--muted)] [overflow-wrap:anywhere]">
-                            {bug.assigneeName ? `指派给 ${bug.assigneeName}` : '未指派'}
-                          </span>
-                        )}
-                      </div>
-                      <div className="ml-auto flex shrink-0 items-center gap-1.5 text-[12px] font-normal leading-5 text-[var(--muted)]">
-                        {hasValidTime ? (
-                          <time
-                            dateTime={displayTime}
-                            title={
-                              resolvedByMeOnly
-                                ? `解决于 ${formatExactTime(displayTime)}`
-                                : formatExactTime(displayTime)
-                            }
-                            className="whitespace-nowrap [font-variant-numeric:tabular-nums]"
+                    <a
+                      href={bug.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-current={isSelected ? 'true' : undefined}
+                      onClick={(event) => {
+                        if (
+                          event.defaultPrevented
+                          || event.button !== 0
+                          || event.metaKey
+                          || event.ctrlKey
+                          || event.shiftKey
+                          || event.altKey
+                        ) {
+                          return
+                        }
+                        event.preventDefault()
+                        openBug(bug)
+                      }}
+                      className="flex min-w-0 flex-1 flex-col gap-1 py-2.5 pl-2.5 pr-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/35"
+                    >
+                      <div className="flex min-w-0 items-start gap-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                          <span
+                            title={priority.title}
+                            className={clsx(
+                              'shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none [font-variant-numeric:tabular-nums]',
+                              priority.className,
+                            )}
                           >
-                            {resolvedByMeOnly ? '解决于 ' : null}
-                            {formatRelativeTime(displayTime, now)}
-                          </time>
-                        ) : (
-                          <span className="whitespace-nowrap">-</span>
-                        )}
-                        <ExternalLink
-                          className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-                          aria-hidden="true"
-                        />
+                            <span className="sr-only">优先级 </span>
+                            {priority.label}
+                          </span>
+                          <span className="shrink-0 text-[12px] font-medium text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+                            #{bug.id}
+                          </span>
+                          <span className="shrink-0 rounded bg-[var(--panel)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--muted)] [font-variant-numeric:tabular-nums]">
+                            产品 #{bug.productId}
+                          </span>
+                          {bug.productName && (
+                            <span className="min-w-0 text-[12px] font-normal text-[var(--muted)] [overflow-wrap:anywhere]">
+                              {bug.productName}
+                            </span>
+                          )}
+                          {!assignedToMeOnly && (
+                            <span className="min-w-0 rounded bg-[var(--panel)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--muted)] [overflow-wrap:anywhere]">
+                              {bug.assigneeName ? `指派给 ${bug.assigneeName}` : '未指派'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="ml-auto flex shrink-0 items-center gap-1.5 text-[12px] font-normal leading-5 text-[var(--muted)]">
+                          {hasValidTime ? (
+                            <time
+                              dateTime={displayTime}
+                              title={
+                                resolvedByMeOnly
+                                  ? `解决于 ${formatExactTime(displayTime)}`
+                                  : formatExactTime(displayTime)
+                              }
+                              className="whitespace-nowrap [font-variant-numeric:tabular-nums]"
+                            >
+                              {resolvedByMeOnly ? '解决于 ' : null}
+                              {formatRelativeTime(displayTime, now)}
+                            </time>
+                          ) : (
+                            <span className="whitespace-nowrap">-</span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    <div className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium leading-5 text-[var(--text-strong)]">
-                      {bug.title.trim() || '(无标题)'}
-                    </div>
-                  </a>
-                </li>
-              )
-            })}
-          </ul>
-        ) : null}
-      </div>
+                      <div className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium leading-5 text-[var(--text-strong)]">
+                        {bug.title.trim() || '(无标题)'}
+                      </div>
+                    </a>
+                    <a
+                      href={bug.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`在新标签页打开 Bug #${bug.id}`}
+                      title="在新标签页打开"
+                      className={clsx(
+                        'my-1.5 mr-1.5 inline-flex size-7 shrink-0 items-center justify-center self-start rounded-md text-[var(--muted)] transition-[background-color,color,opacity] duration-150 hover:bg-[var(--panel)] hover:text-[var(--text-strong)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 [@media(hover:none)]:opacity-75',
+                        isSelected
+                          ? 'opacity-80 hover:opacity-100'
+                          : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100',
+                      )}
+                    >
+                      <ExternalLink className="size-3.5" aria-hidden="true" />
+                    </a>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : null}
+      </section>
+
+      <ZentaoBugDetail
+        bug={activeBug}
+        error={activePreview?.error ?? null}
+        iframeKey={activePreview && activeBug ? `${activeBug.id}-${activePreview.loadNonce}` : null}
+        isLoading={activePreview?.isLoading ?? false}
+        onClose={closePreview}
+        onRetry={() => {
+          if (activeBug) openBug(activeBug)
+        }}
+        srcDoc={activePreview?.srcDoc ?? null}
+      />
     </div>
   )
 }

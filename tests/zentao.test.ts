@@ -5,6 +5,7 @@ import {
   clearZentaoSettings,
   defaultZentaoSettings,
   fetchZentaoBugs,
+  fetchZentaoBugDetail,
   loadZentaoSettings,
   requestZentaoHostPermission,
   resolveZentaoSettingsDraft,
@@ -12,6 +13,7 @@ import {
   selectZentaoBugs,
   ZentaoConnectionError,
 } from '../src/lib/zentao.ts'
+import { zentaoImageUrl, zentaoPreviewLink } from '../src/lib/zentao-detail.ts'
 
 const draft = {
   baseUrl: 'http://example.test:8080/',
@@ -80,7 +82,7 @@ test('ZenTao merges unresolved bugs across products and pages and identifies the
       ? [{ ...bug, id: '102', product: '54' }]
       : isFirst
         ? [
-            { ...bug, id: '105', assignedTo: 'other' },
+            { ...bug, id: '105', assignedTo: 'other', title: '登录 http://&lt;管理平台IP&gt;:5601' },
             { ...bug, id: '104', assignedTo: '' },
             { ...bug, id: '103', assignedTo: 'unknown' },
             { ...bug, id: '107', status: 'resolved' },
@@ -96,6 +98,7 @@ test('ZenTao merges unresolved bugs across products and pages and identifies the
   })
   const bugs = await fetchZentaoBugs(settings)
   assert.deepEqual(bugs.map(item => item.id), [105, 104, 103, 102, 101])
+  assert.equal(bugs[0].title, '登录 http://<管理平台IP>:5601')
   assert.deepEqual(bugs.map(item => item.assigneeName), ['小李', null, 'unknown', '小艾', '小艾'])
   const mine = bugs.filter(item => item.assignedToMe)
   assert.deepEqual(mine.map(item => item.id), [102, 101])
@@ -193,7 +196,8 @@ test('ZenTao keeps the latest 500 unique resolutions across products and pages',
     const productID = path.includes('browse-55-') ? 55 : 54
     const pageID = path.endsWith('-1.json') ? 1 : 2
     const bugs = productID === 54
-      ? [{ ...resolved, product: '54', id: 1, status: 'closed', resolvedDate: '2026-03-02 08:00:00' }]
+      ? [{ ...resolved, product: '54', id: 1, status: 'closed', resolvedDate: '2026-03-02 08:00:00',
+          title: '&quot;A&amp;B&quot; &#039;测试&#039; &amp;lt; <原文>' }]
       : pageID === 1
         ? [
             { ...resolved, id: 777, resolvedBy: 'other', assignedTo: 'Alice' },
@@ -211,6 +215,7 @@ test('ZenTao keeps the latest 500 unique resolutions across products and pages',
     '/zentao/bug-browse-54-0-resolvedbyme-0-resolvedDate_desc-0-500-1.json',
   ])
   assert.equal(bugs[0].resolvedDate, '2026-03-02 08:00:00')
+  assert.equal(bugs[0].title, `"A&B" '测试' &lt; <原文>`)
   assert.deepEqual(bugs.map(item => item.id), [1, ...Array.from({ length: 499 }, (_, i) => 600 - i)])
 })
 
@@ -240,4 +245,46 @@ test('ZenTao badge counts only unresolved bugs independently of the displayed hi
   assert.deepEqual(selectZentaoBugs(unresolved, null, false, true), { visibleBugs: null, badgeCount: 2 })
   assert.deepEqual(selectZentaoBugs(null, resolved, false, true), { visibleBugs: resolved, badgeCount: 0 })
   assert.deepEqual(selectZentaoBugs([], resolved, false, true), { visibleBugs: resolved, badgeCount: 0 })
+})
+
+test('ZenTao detail authenticates on demand and reports permission failures without exposing the session', async t => {
+  const paths: string[] = []
+  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    const url = new URL(input)
+    paths.push(url.pathname + url.search)
+    if (url.pathname.endsWith('api-getsessionid.json')) return session()
+    if (url.pathname.endsWith('user-login.json')) return Response.json({ status: 'success', user: { account: 'Alice' } })
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    return new Response('sensitive', { status: 403 })
+  })
+  await assert.rejects(fetchZentaoBugDetail(settings, 101), /^Error: 无法读取禅道 Bug 详情（HTTP 403）$/)
+  assert.deepEqual(paths, [
+    '/zentao/api-getsessionid.json',
+    '/zentao/user-login.json?zentaosid=session',
+    '/zentao/bug-view-101.html?zentaosid=session',
+  ])
+})
+
+test('ZenTao only authenticates image reads under the configured installation', () => {
+  const page = settings.baseUrl + '/bug-view-101.html'
+  const expected = settings.baseUrl + '/file-read-22.png'
+  assert.equal(zentaoImageUrl('file-read-22.png?x=1#top', page), expected)
+  assert.equal(zentaoImageUrl('/zentao/file-read-22.png', page), expected)
+  for (const src of ['//other.test/zentao/file-read-22.png', '../file-read-22.png', 'bug-delete-22.html',
+    'file-read-22.svg', 'file-read-22.png/../bug-delete-1.html', 'data:text/html,x', 'javascript:void(0)']) {
+    assert.equal(zentaoImageUrl(src, page), null)
+  }
+})
+
+test('ZenTao preview resolves relative links without copying session parameters', () => {
+  const page = settings.baseUrl + '/bug-view-101.html'
+  const query = new URLSearchParams({ zentaosid: 'secret' })
+  const link = (href: string) => zentaoPreviewLink(href, page, query)?.href
+  assert.equal(link('file-download-2.html?zentaosid=secret'), settings.baseUrl + '/file-download-2.html')
+  assert.equal(link('bug-view-3.html'), settings.baseUrl + '/bug-view-3.html')
+  assert.equal(link('https://example.org/?a=1&zentaosid=secret'), 'https://example.org/?a=1')
+  for (const href of ['', '#tab', 'javascript:alert(1)', 'data:text/html,x', 'https://user:pass@example.org']) {
+    assert.equal(link(href), undefined)
+  }
 })

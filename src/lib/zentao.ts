@@ -1,4 +1,5 @@
 import { md5 } from 'js-md5'
+import { buildZentaoPreview, ZentaoSessionExpired } from './zentao-detail.ts'
 
 const RESOLVED_LIMIT = 500
 const ZENTAO_SETTINGS_KEY = 'mytab.zentaoSettings.v1'
@@ -106,7 +107,7 @@ export async function requestZentaoHostPermission(baseUrl: string) {
 
 export class ZentaoConnectionError extends Error {}
 
-async function request(url: string, error: string, signal?: AbortSignal, body?: URLSearchParams) {
+async function requestResponse(url: string, error: string, signal?: AbortSignal, body?: URLSearchParams) {
   const timeout = AbortSignal.timeout(20_000)
   let response: Response
   try {
@@ -123,6 +124,11 @@ async function request(url: string, error: string, signal?: AbortSignal, body?: 
   }
   if (!response.ok) throw new Error(`${error}（HTTP ${response.status}）`)
 
+  return response
+}
+
+async function request(url: string, error: string, signal?: AbortSignal, body?: URLSearchParams) {
+  const response = await requestResponse(url, error, signal, body)
   // The legacy JSON API wraps session and browse results in a JSON-encoded string.
   try {
     const result: unknown = await response.json()
@@ -149,6 +155,13 @@ async function login({ baseUrl, account, passwordHash }: ZentaoSettings, signal?
   }))
   if (typeof user.account !== 'string' || !user.account) throw new Error(loginError)
   return { query, account: user.account }
+}
+
+function decodeZentaoTitle(title: string) {
+  // Decode one layer of HTML escaping, keeping literal entity text intact.
+  return title.replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"').replace(/&(?:apos|#0?39|#x27);/g, "'")
+    .replaceAll('&amp;', '&')
 }
 
 export async function fetchZentaoBugs(
@@ -193,7 +206,7 @@ export async function fetchZentaoBugs(
           || !Number.isInteger(priority)
           || typeof bug.openedDate !== 'string') throw new Error(error)
         bugs.set(id, {
-          id, productId: Number(product), productName, title: bug.title, priority, openedDate: bug.openedDate,
+          id, productId: Number(product), productName, title: decodeZentaoTitle(bug.title), priority, openedDate: bug.openedDate,
           ...(resolvedDate && { resolvedDate }),
           assignedToMe: bug.assignedTo === account,
           assigneeName: (typeof name === 'string' && name.trim()) || bug.assignedTo || null,
@@ -221,4 +234,31 @@ export function selectZentaoBugs(
     visibleBugs: resolvedByMeOnly ? resolved : pending,
     badgeCount: pending?.length ?? 0,
   }
+}
+
+export async function fetchZentaoBugDetail(settings: ZentaoSettings, bugId: number, signal?: AbortSignal) {
+  try {
+    return await loadZentaoBugDetail(settings, bugId, signal)
+  } catch (error) {
+    if (!(error instanceof ZentaoSessionExpired)) throw error
+    signal?.throwIfAborted()
+    return loadZentaoBugDetail(settings, bugId, signal)
+  }
+}
+
+async function loadZentaoBugDetail(settings: ZentaoSettings, bugId: number, signal?: AbortSignal) {
+  const { query } = await login(settings, signal)
+  const url = `${settings.baseUrl}/bug-view-${bugId}.html`
+  const response = await requestResponse(`${url}?${query}`, '无法读取禅道 Bug 详情', signal)
+  return buildZentaoPreview(await response.text(), url, query, async imageUrl => {
+    const image = await requestResponse(`${imageUrl}?${query}`, '无法读取禅道截图', signal)
+    const blob = await image.blob()
+    if (!/^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(blob.type)) throw new Error('截图格式不支持')
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(blob)
+    })
+  }, signal)
 }
