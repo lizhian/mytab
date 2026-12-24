@@ -47,14 +47,6 @@ type PendingExternalLink = {
 }
 
 const DANGEROUS_HTML_TAGS = 'script, iframe, object, embed, form, base, meta, link, applet, audio, video, svg'
-const DEFAULT_LIST_RATIO = 36
-const MIN_LIST_RATIO = 15
-const MAX_LIST_RATIO = 75
-const KEYBOARD_SPLIT_STEP = 5
-
-function clampListRatio(ratio: number): number {
-  return Math.min(MAX_LIST_RATIO, Math.max(MIN_LIST_RATIO, Math.round(ratio * 10) / 10))
-}
 
 export function EmailInboxView({
   data,
@@ -79,17 +71,18 @@ export function EmailInboxView({
   const [readSyncState, setReadSyncState] = useState<ReadSyncState>('idle')
   const [readSyncError, setReadSyncError] = useState<string | null>(null)
   const [showRemoteImages, setShowRemoteImages] = useState(false)
-  const [listRatio, setListRatio] = useState(DEFAULT_LIST_RATIO)
-  const [isDraggingDivider, setIsDraggingDivider] = useState(false)
   const [copiedCode, setCopiedCode] = useState(false)
   const [pendingLink, setPendingLink] = useState<PendingExternalLink | null>(null)
-  const [detailFocusNonce, setDetailFocusNonce] = useState(0)
   const [headerMetaMode, setHeaderMetaMode] = useState<EmailDetailHeaderMode>('auto-expanded')
 
   const searchInputId = useId()
-  const listPaneId = useId()
+  const detailTitleId = useId()
   const detailMetaId = useId()
   const now = useMinuteClock()
+  const isDetailOpen = selectedSummary !== null
+  const isDetailOpenRef = useRef(false)
+  const detailDialogRef = useRef<HTMLDialogElement | null>(null)
+  const closeDetailRef = useRef<() => void>(() => {})
   const detailRequestIdRef = useRef(0)
   const detailAbortRef = useRef<AbortController | null>(null)
   const frameCleanupRef = useRef<(() => void) | null>(null)
@@ -103,14 +96,7 @@ export function EmailInboxView({
   const attachedFrameDocRef = useRef<Document | null>(null)
   const detailHeaderRef = useRef<HTMLDivElement | null>(null)
   const detailMetaWrapperRef = useRef<HTMLDivElement | null>(null)
-  const splitContainerRef = useRef<HTMLDivElement | null>(null)
-  const dragOffsetYRef = useRef(0)
-  const activePointerIdRef = useRef<number | null>(null)
   const detailHeadingRef = useRef<HTMLHeadingElement | null>(null)
-  const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const rowButtonRefs = useRef(new Map<string, HTMLButtonElement>())
-  const returnFocusTargetIdRef = useRef<string | null>(null)
-  const shouldRestoreListFocusRef = useRef(false)
   const onMarkReadRef = useRef(onMarkRead)
 
   useEffect(() => {
@@ -160,11 +146,6 @@ export function EmailInboxView({
       )
     })
   }, [inboxItems, searchQuery])
-
-  const filteredMessagesRef = useRef(filteredMessages)
-  useEffect(() => {
-    filteredMessagesRef.current = filteredMessages
-  }, [filteredMessages])
 
   const triggerMarkAsRead = useCallback((messageId: string, requestId: number) => {
     if (detailRequestIdRef.current === requestId) {
@@ -247,7 +228,6 @@ export function EmailInboxView({
     detailAbortRef.current?.abort()
     frameCleanupRef.current?.()
     frameCleanupRef.current = null
-    returnFocusTargetIdRef.current = summary.id
     resetDetailHeaderMeta()
 
     const controller = new AbortController()
@@ -263,7 +243,6 @@ export function EmailInboxView({
     setShowRemoteImages(false)
     setCopiedCode(false)
     setPendingLink(null)
-    setDetailFocusNonce((current) => current + 1)
 
     void fetchEmailDetail(settings, summary.id, controller.signal)
       .then((loaded) => {
@@ -301,7 +280,6 @@ export function EmailInboxView({
     frameCleanupRef.current?.()
     frameCleanupRef.current = null
     detailRequestIdRef.current += 1
-    shouldRestoreListFocusRef.current = true
     resetDetailHeaderMeta()
     setSelectedSummary(null)
     setDetail(null)
@@ -314,27 +292,91 @@ export function EmailInboxView({
     setPendingLink(null)
   }, [resetDetailHeaderMeta])
 
+  const clearPendingLink = useCallback(() => {
+    setPendingLink(null)
+  }, [])
+
+  useEffect(() => {
+    closeDetailRef.current = closeDetail
+  }, [closeDetail])
+
   const selectedMessageId = selectedSummary?.id ?? null
 
   useEffect(() => {
-    if (selectedMessageId) {
-      detailHeadingRef.current?.focus()
+    isDetailOpenRef.current = isDetailOpen
+    const dialog = detailDialogRef.current
+    if (!dialog) {
       return
     }
-    if (!shouldRestoreListFocusRef.current) {
+    if (isDetailOpen) {
+      if (!dialog.open) {
+        dialog.showModal()
+      }
+      detailHeadingRef.current?.focus({ preventScroll: true })
+    } else if (dialog.open) {
+      dialog.close()
+    }
+  }, [isDetailOpen])
+
+  useEffect(() => {
+    const dialog = detailDialogRef.current
+    if (!dialog) {
       return
     }
-    shouldRestoreListFocusRef.current = false
-    const targetId = returnFocusTargetIdRef.current
-    const targetButton = targetId ? rowButtonRefs.current.get(targetId) : undefined
-    if (targetButton) {
-      targetButton.focus()
-    } else {
-      const firstRowId = filteredMessagesRef.current[0]?.id
-      const firstButton = firstRowId ? rowButtonRefs.current.get(firstRowId) : undefined
-      ;(firstButton ?? searchInputRef.current)?.focus()
+
+    let pressedOutside = false
+
+    const handleClose = () => {
+      dialog.returnValue = ''
+      pressedOutside = false
+      if (dialog.open || !isDetailOpenRef.current) {
+        return
+      }
+      closeDetailRef.current()
     }
-  }, [detailFocusNonce, selectedMessageId])
+
+    dialog.addEventListener('close', handleClose)
+
+    // Light-dismiss fallback when closedby="any" is unsupported.
+    let cleanupFallback: (() => void) | undefined
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const isOutside = (event: PointerEvent) => {
+        const rect = dialog.getBoundingClientRect()
+        return (
+          event.clientX < rect.left
+          || event.clientX > rect.right
+          || event.clientY < rect.top
+          || event.clientY > rect.bottom
+        )
+      }
+      const handlePointerDown = (event: PointerEvent) => {
+        pressedOutside = isOutside(event)
+      }
+      const handlePointerUp = (event: PointerEvent) => {
+        const shouldClose = pressedOutside && isOutside(event)
+        pressedOutside = false
+        if (shouldClose) {
+          dialog.close()
+        }
+      }
+      const handlePointerCancel = () => {
+        pressedOutside = false
+      }
+      dialog.addEventListener('pointerdown', handlePointerDown)
+      dialog.addEventListener('pointerup', handlePointerUp)
+      dialog.addEventListener('pointercancel', handlePointerCancel)
+      cleanupFallback = () => {
+        dialog.removeEventListener('pointerdown', handlePointerDown)
+        dialog.removeEventListener('pointerup', handlePointerUp)
+        dialog.removeEventListener('pointercancel', handlePointerCancel)
+      }
+    }
+
+    return () => {
+      dialog.removeEventListener('close', handleClose)
+      cleanupFallback?.()
+    }
+  }, [])
 
   const detailHtml = detail?.html?.trim() ? detail.html : null
   const hasRemoteImages = useMemo(
@@ -379,7 +421,11 @@ export function EmailInboxView({
       }
       if (event.key === 'Escape' && !pendingLinkRef.current) {
         event.preventDefault()
-        closeDetail()
+        if (detailDialogRef.current?.open) {
+          detailDialogRef.current.close()
+        } else {
+          closeDetailRef.current()
+        }
         return
       }
       if (event.key === 'Enter' || event.key === ' ') {
@@ -418,7 +464,7 @@ export function EmailInboxView({
       activeBodyScrollerRef.current = null
     }
     return true
-  }, [closeDetail, handleDetailBodyScroll])
+  }, [handleDetailBodyScroll])
 
   useEffect(() => {
     if (!iframeSrcDoc) {
@@ -459,19 +505,6 @@ export function EmailInboxView({
     }
   }, [attachFrameDocument, detail?.id, iframeSrcDoc, selectedSummary?.id, showRemoteImages])
 
-  const updateListRatioFromPointer = useCallback((clientY: number) => {
-    const container = splitContainerRef.current
-    if (!container) {
-      return
-    }
-    const rect = container.getBoundingClientRect()
-    if (rect.height <= 0) {
-      return
-    }
-    const nextRatio = ((clientY - dragOffsetYRef.current - rect.top) / rect.height) * 100
-    setListRatio(clampListRatio(nextRatio))
-  }, [])
-
   const copyVerificationCode = useCallback(async (code: string) => {
     if (!navigator.clipboard) {
       return
@@ -493,22 +526,7 @@ export function EmailInboxView({
   const isHeaderMetaCollapsed = isEmailDetailHeaderCollapsed(headerMetaMode)
 
   return (
-    <div
-      onKeyDown={(event) => {
-        if (
-          !selectedSummary
-          || pendingLink
-          || event.key !== 'Escape'
-          || event.defaultPrevented
-          || (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable]'))
-        ) {
-          return
-        }
-        event.preventDefault()
-        closeDetail()
-      }}
-      className="flex h-full min-h-0 flex-col overflow-hidden font-medium"
-    >
+    <div className="flex h-full min-h-0 flex-col overflow-hidden font-medium">
       <header className="shrink-0 border-b border-black/6 px-4 py-2.5">
         <div className="flex items-center gap-2">
           <Mail className="size-5 shrink-0 text-[var(--text-strong)]" aria-hidden="true" />
@@ -527,7 +545,6 @@ export function EmailInboxView({
           >
             <label className="sr-only" htmlFor={searchInputId}>搜索邮件</label>
             <input
-              ref={searchInputRef}
               id={searchInputId}
               type="search"
               value={searchQuery}
@@ -563,19 +580,10 @@ export function EmailInboxView({
               : `当前显示 ${filteredMessages.length} 封邮件，收件箱共 ${unreadCount} 封未读`}
       </div>
 
-      <div
-        ref={splitContainerRef}
-        className={clsx(
-          'flex min-h-0 flex-1 flex-col overflow-hidden',
-          isDraggingDivider && '[-webkit-user-select:none] select-none',
-        )}
+      <section
+        aria-label="邮件列表"
+        className="scrollbar-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-2 [scrollbar-gutter:stable]"
       >
-        <section
-          id={listPaneId}
-          aria-label="邮件列表"
-          style={{ height: `${listRatio}%` }}
-          className="scrollbar-thin min-h-0 shrink-0 overflow-y-auto overscroll-contain px-4 py-2 [scrollbar-gutter:stable]"
-        >
           {error ? (
             <div role="alert" className="mb-2 flex items-start justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[13px] leading-5 text-red-800">
               <span>{error}</span>
@@ -608,10 +616,6 @@ export function EmailInboxView({
                 return (
                   <li key={message.id}>
                     <button
-                      ref={(node) => {
-                        if (node) rowButtonRefs.current.set(message.id, node)
-                        else rowButtonRefs.current.delete(message.id)
-                      }}
                       type="button"
                       aria-current={isSelected ? 'true' : undefined}
                       onClick={() => openMessage(message)}
@@ -686,335 +690,244 @@ export function EmailInboxView({
               })}
             </ul>
           )}
-        </section>
+      </section>
 
-        <div
-          role="separator"
-          tabIndex={0}
-          aria-controls={listPaneId}
-          aria-orientation="horizontal"
-          aria-label="拖动调整邮件列表与详情高度，可使用上下方向键调整"
-          aria-valuemin={MIN_LIST_RATIO}
-          aria-valuemax={MAX_LIST_RATIO}
-          aria-valuenow={Math.round(listRatio)}
-          title="拖动调整高度（双击重置）"
-          onPointerDown={(event) => {
-            if (event.button !== 0 || activePointerIdRef.current !== null) {
-              return
-            }
-            event.preventDefault()
-            activePointerIdRef.current = event.pointerId
-            dragOffsetYRef.current = event.clientY - event.currentTarget.getBoundingClientRect().top
-            event.currentTarget.setPointerCapture(event.pointerId)
-            setIsDraggingDivider(true)
-          }}
-          onPointerMove={(event) => {
-            if (
-              activePointerIdRef.current !== event.pointerId
-              || !event.currentTarget.hasPointerCapture(event.pointerId)
-            ) {
-              return
-            }
-            updateListRatioFromPointer(event.clientY)
-          }}
-          onPointerUp={(event) => {
-            if (activePointerIdRef.current !== event.pointerId) {
-              return
-            }
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-              event.currentTarget.releasePointerCapture(event.pointerId)
-            }
-            activePointerIdRef.current = null
-            setIsDraggingDivider(false)
-          }}
-          onPointerCancel={(event) => {
-            if (activePointerIdRef.current !== event.pointerId) {
-              return
-            }
-            activePointerIdRef.current = null
-            setIsDraggingDivider(false)
-          }}
-          onLostPointerCapture={(event) => {
-            if (activePointerIdRef.current !== event.pointerId) {
-              return
-            }
-            activePointerIdRef.current = null
-            setIsDraggingDivider(false)
-          }}
-          onDoubleClick={() => setListRatio(DEFAULT_LIST_RATIO)}
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowUp') {
-              event.preventDefault()
-              setListRatio((current) => clampListRatio(current - KEYBOARD_SPLIT_STEP))
-            } else if (event.key === 'ArrowDown') {
-              event.preventDefault()
-              setListRatio((current) => clampListRatio(current + KEYBOARD_SPLIT_STEP))
-            } else if (event.key === 'Home') {
-              event.preventDefault()
-              setListRatio(MIN_LIST_RATIO)
-            } else if (event.key === 'End') {
-              event.preventDefault()
-              setListRatio(MAX_LIST_RATIO)
-            }
-          }}
-          className={clsx(
-            'group flex h-2.5 shrink-0 cursor-row-resize touch-none items-center justify-center border-y border-black/10 [-webkit-user-select:none] select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/45',
-            isDraggingDivider
-              ? 'bg-[var(--accent-soft)]'
-              : 'bg-[var(--surface-muted)] hover:bg-[var(--panel)]',
-          )}
-        >
-          <span
-            aria-hidden="true"
-            className={clsx(
-              'h-1 w-10 rounded-full transition-colors',
-              isDraggingDivider
-                ? 'bg-[var(--accent)]'
-                : 'bg-black/20 group-hover:bg-black/35',
-            )}
-          />
-        </div>
+      <dialog
+        ref={detailDialogRef}
+        aria-labelledby={activeMessage ? detailTitleId : undefined}
+        aria-label={activeMessage ? undefined : '邮件详情'}
+        {...({ closedby: 'any' } as Record<string, string>)}
+        className="m-auto h-[min(86vh,900px)] max-h-none w-[min(980px,calc(100vw-2.5rem))] max-w-none flex-col overflow-hidden rounded-xl border border-black/10 bg-white p-0 text-[var(--text-strong)] shadow-[var(--card-shadow-strong)] backdrop:bg-black/30 open:flex"
+      >
+        {selectedSummary && activeMessage ? (
+          <>
+            <div
+              ref={detailHeaderRef}
+              className="scrollbar-thin max-h-[40%] shrink-0 overflow-y-auto overscroll-contain border-b border-black/8 bg-[var(--surface-muted)]/75 px-5 py-3"
+            >
+              <div className="flex items-start gap-2">
+                <h1
+                  id={detailTitleId}
+                  ref={detailHeadingRef}
+                  tabIndex={-1}
+                  className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-6 text-[var(--text-strong)] outline-none select-text focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35 focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-muted)]"
+                >
+                  {activeSubject}
+                </h1>
 
-        <section
-          aria-label="邮件详情"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white"
-        >
-          {selectedSummary && activeMessage ? (
-            <>
-              <div
-                ref={detailHeaderRef}
-                className="scrollbar-thin max-h-[40%] shrink-0 overflow-y-auto overscroll-contain border-b border-black/6 bg-[var(--surface-muted)]/60 px-4 py-2.5"
-              >
-                <div className="flex items-start gap-2">
-                  <h3
-                    ref={detailHeadingRef}
-                    tabIndex={-1}
-                    className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-6 text-[var(--text-strong)] outline-none select-text"
-                  >
-                    {activeSubject}
-                  </h3>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {detail?.verificationCode ? (
-                      <button
-                        type="button"
-                        onClick={() => void copyVerificationCode(detail.verificationCode as string)}
-                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 text-[12px] font-semibold text-[var(--accent)] transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
-                      >
-                        <span className="[font-variant-numeric:tabular-nums]">验证码 {detail.verificationCode}</span>
-                        {copiedCode ? <Check className="size-3" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
-                      </button>
-                    ) : null}
-
-                    {readSyncState === 'marking' ? (
-                      <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[var(--panel)] px-2 text-[12px] text-[var(--muted)]">
-                        <RefreshCw className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                        正在标为已读
-                      </span>
-                    ) : readSyncState === 'marked' ? (
-                      <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-emerald-50 px-2 text-[12px] text-emerald-700">
-                        <Check className="size-3" aria-hidden="true" />
-                        已标为已读
-                      </span>
-                    ) : readSyncState === 'already-read' ? (
-                      <span className="inline-flex h-7 shrink-0 items-center rounded-md bg-[var(--panel)] px-2 text-[12px] text-[var(--muted)]">
-                        已读
-                      </span>
-                    ) : readSyncState === 'error' ? (
-                      <button
-                        type="button"
-                        onClick={() => detail && triggerMarkAsRead(detail.id, detailRequestIdRef.current)}
-                        title={readSyncError ?? '标记已读失败'}
-                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-red-50 px-2 text-[12px] text-red-700 transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
-                      >
-                        <span>标已读失败，重试</span>
-                      </button>
-                    ) : null}
-
-                    {hasRemoteImages ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          resetDetailHeaderMeta()
-                          setShowRemoteImages((current) => !current)
-                        }}
-                        className={clsx(
-                          'inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
-                          showRemoteImages
-                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                            : 'bg-[var(--panel)] text-[var(--muted)] hover:text-[var(--text-strong)]',
-                        )}
-                      >
-                        <Image className="size-3.5" aria-hidden="true" />
-                        <span>{showRemoteImages ? '隐藏远程图片' : '加载远程图片'}</span>
-                      </button>
-                    ) : null}
-
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {detail?.verificationCode ? (
                     <button
                       type="button"
-                      aria-expanded={!isHeaderMetaCollapsed}
-                      aria-controls={detailMetaId}
-                      aria-label={isHeaderMetaCollapsed ? '展开邮件信息' : '收起邮件信息'}
-                      title={isHeaderMetaCollapsed ? '展开邮件信息' : '收起邮件信息'}
-                      onClick={toggleHeaderMeta}
-                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--panel)] hover:text-[var(--text-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
+                      onClick={() => void copyVerificationCode(detail.verificationCode as string)}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 text-[12px] font-semibold text-[var(--accent)] transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
                     >
-                      <ChevronUp
-                        className={clsx(
-                          'size-3.5 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
-                          isHeaderMetaCollapsed && 'rotate-180',
-                        )}
-                        aria-hidden="true"
-                      />
+                      <span className="[font-variant-numeric:tabular-nums]">验证码 {detail.verificationCode}</span>
+                      {copiedCode ? <Check className="size-3" aria-hidden="true" /> : <Copy className="size-3" aria-hidden="true" />}
                     </button>
+                  ) : null}
 
+                  {readSyncState === 'marking' ? (
+                    <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[var(--panel)] px-2 text-[12px] text-[var(--muted)]">
+                      <RefreshCw className="size-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                      正在标为已读
+                    </span>
+                  ) : readSyncState === 'marked' ? (
+                    <span className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-emerald-50 px-2 text-[12px] text-emerald-700">
+                      <Check className="size-3" aria-hidden="true" />
+                      已标为已读
+                    </span>
+                  ) : readSyncState === 'already-read' ? (
+                    <span className="inline-flex h-7 shrink-0 items-center rounded-md bg-[var(--panel)] px-2 text-[12px] text-[var(--muted)]">
+                      已读
+                    </span>
+                  ) : readSyncState === 'error' ? (
                     <button
                       type="button"
+                      onClick={() => detail && triggerMarkAsRead(detail.id, detailRequestIdRef.current)}
+                      title={readSyncError ?? '标记已读失败'}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-red-50 px-2 text-[12px] text-red-700 transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+                    >
+                      <span>标已读失败，重试</span>
+                    </button>
+                  ) : null}
+
+                  {hasRemoteImages ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetDetailHeaderMeta()
+                        setShowRemoteImages((current) => !current)
+                      }}
+                      className={clsx(
+                        'inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35',
+                        showRemoteImages
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'bg-[var(--panel)] text-[var(--muted)] hover:text-[var(--text-strong)]',
+                      )}
+                    >
+                      <Image className="size-3.5" aria-hidden="true" />
+                      <span>{showRemoteImages ? '隐藏远程图片' : '加载远程图片'}</span>
+                    </button>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    aria-expanded={!isHeaderMetaCollapsed}
+                    aria-controls={detailMetaId}
+                    aria-label={isHeaderMetaCollapsed ? '展开邮件信息' : '收起邮件信息'}
+                    title={isHeaderMetaCollapsed ? '展开邮件信息' : '收起邮件信息'}
+                    onClick={toggleHeaderMeta}
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--panel)] hover:text-[var(--text-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
+                  >
+                    <ChevronUp
+                      className={clsx(
+                        'size-3.5 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
+                        isHeaderMetaCollapsed && 'rotate-180',
+                      )}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <form method="dialog" className="flex shrink-0 items-center">
+                    <button
+                      type="submit"
                       aria-label="关闭邮件详情"
                       title="关闭详情 (Esc)"
-                      onClick={closeDetail}
                       className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--muted)] transition-colors hover:bg-[var(--panel)] hover:text-[var(--text-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/35"
                     >
                       <X className="size-3.5" aria-hidden="true" />
                     </button>
-                  </div>
+                  </form>
                 </div>
-
-                <div
-                  ref={detailMetaWrapperRef}
-                  id={detailMetaId}
-                  aria-hidden={isHeaderMetaCollapsed}
-                  inert={isHeaderMetaCollapsed}
-                  className={clsx(
-                    'grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
-                    isHeaderMetaCollapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100',
-                  )}
-                >
-                  <div className="min-h-0 overflow-hidden">
-                    <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px] leading-5">
-                      <dt className="text-[var(--muted)]">发件人</dt>
-                      <dd className="min-w-0 break-words text-[var(--text-strong)] select-text">
-                        {formatAddressList(activeMessage.from)}
-                      </dd>
-                      {detail && detail.to.length > 0 ? (
-                        <>
-                          <dt className="text-[var(--muted)]">收件人</dt>
-                          <dd className="min-w-0 break-words text-[var(--text)] select-text">
-                            {formatAddressList(detail.to)}
-                          </dd>
-                        </>
-                      ) : null}
-                      {detail && detail.cc.length > 0 ? (
-                        <>
-                          <dt className="text-[var(--muted)]">抄送</dt>
-                          <dd className="min-w-0 break-words text-[var(--text)] select-text">
-                            {formatAddressList(detail.cc)}
-                          </dd>
-                        </>
-                      ) : null}
-                      <dt className="text-[var(--muted)]">邮箱</dt>
-                      <dd className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[var(--text)] select-text">
-                        <span className="break-words">
-                          {activeMessage.accountEmail}
-                          {activeMessage.forwardedVia ? `（经 ${activeMessage.forwardedVia} 转发）` : ''}
-                        </span>
-                        <time
-                          dateTime={activeMessage.displayTime}
-                          className="text-[var(--muted)] [font-variant-numeric:tabular-nums]"
-                        >
-                          {formatExactTime(activeMessage.displayTime)}
-                        </time>
-                      </dd>
-                    </dl>
-
-                    {detail && detail.attachments.length > 0 ? (
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-black/6 pt-1.5">
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
-                          <Paperclip className="size-3" aria-hidden="true" />
-                          附件
-                        </span>
-                        {detail.attachments.map((attachment, index) => (
-                          <span
-                            key={attachment.id ?? `${attachment.filename}-${index}`}
-                            className="inline-flex max-w-64 items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[11px] text-[var(--text-strong)] shadow-[var(--card-shadow)]"
-                          >
-                            <span className="truncate">{attachment.filename}</span>
-                            {attachment.size !== null ? (
-                              <span className="shrink-0 text-[var(--muted)]">{formatByteSize(attachment.size)}</span>
-                            ) : null}
-                          </span>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-
-                {readSyncError ? (
-                  <div role="alert" className="mt-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[12px] leading-5 text-red-800">
-                    自动标记已读失败：{readSyncError}
-                  </div>
-                ) : null}
               </div>
 
-              <div className="relative min-h-0 flex-1 overflow-hidden bg-white">
-                {isDetailLoading ? (
-                  <div className="flex h-full items-center justify-center text-[13px] text-[var(--muted)]">
-                    <RefreshCw className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                    正在加载邮件正文
-                  </div>
-                ) : detailError ? (
-                  <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain p-4">
-                    <div role="alert" className="flex items-start justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] leading-5 text-red-800">
-                      <span className="min-w-0 [overflow-wrap:anywhere]">{detailError}</span>
-                      <button
-                        type="button"
-                        onClick={() => openMessage(selectedSummary)}
-                        className="shrink-0 rounded-md px-2 py-0.5 font-medium transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
-                      >
-                        重试
-                      </button>
-                    </div>
-                  </div>
-                ) : iframeSrcDoc ? (
-                  <iframe
-                    ref={detailFrameRef}
-                    key={`${detail?.id ?? selectedSummary.id}-${showRemoteImages ? 'img' : 'noimg'}`}
-                    title={activeSubject}
-                    sandbox="allow-same-origin"
-                    srcDoc={iframeSrcDoc}
-                    onLoad={(event) => {
-                      attachFrameDocument(event.currentTarget, true)
-                    }}
-                    className={clsx(
-                      'absolute inset-0 block h-full w-full border-0 bg-white',
-                      isDraggingDivider && 'pointer-events-none',
-                    )}
-                  />
-                ) : (
-                  <div
-                    key={detail?.id ?? selectedSummary.id}
-                    onScroll={(event) => handleDetailBodyScroll(event.currentTarget)}
-                    className="scrollbar-thin h-full overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable]"
-                  >
-                    <pre className="m-0 whitespace-pre-wrap break-words font-sans text-[14px] font-normal leading-6 text-[var(--text-strong)] select-text">
-                      {detail?.text?.trim() ? detail.text : '暂无正文内容'}
-                    </pre>
-                  </div>
+              <div
+                ref={detailMetaWrapperRef}
+                id={detailMetaId}
+                aria-hidden={isHeaderMetaCollapsed}
+                inert={isHeaderMetaCollapsed}
+                className={clsx(
+                  'grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none',
+                  isHeaderMetaCollapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100',
                 )}
+              >
+                <div className="min-h-0 overflow-hidden">
+                  <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px] leading-5">
+                    <dt className="text-[var(--muted)]">发件人</dt>
+                    <dd className="min-w-0 break-words text-[var(--text-strong)] select-text">
+                      {formatAddressList(activeMessage.from)}
+                    </dd>
+                    {detail && detail.to.length > 0 ? (
+                      <>
+                        <dt className="text-[var(--muted)]">收件人</dt>
+                        <dd className="min-w-0 break-words text-[var(--text)] select-text">
+                          {formatAddressList(detail.to)}
+                        </dd>
+                      </>
+                    ) : null}
+                    {detail && detail.cc.length > 0 ? (
+                      <>
+                        <dt className="text-[var(--muted)]">抄送</dt>
+                        <dd className="min-w-0 break-words text-[var(--text)] select-text">
+                          {formatAddressList(detail.cc)}
+                        </dd>
+                      </>
+                    ) : null}
+                    <dt className="text-[var(--muted)]">邮箱</dt>
+                    <dd className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[var(--text)] select-text">
+                      <span className="break-words">
+                        {activeMessage.accountEmail}
+                        {activeMessage.forwardedVia ? `（经 ${activeMessage.forwardedVia} 转发）` : ''}
+                      </span>
+                      <time
+                        dateTime={activeMessage.displayTime}
+                        className="text-[var(--muted)] [font-variant-numeric:tabular-nums]"
+                      >
+                        {formatExactTime(activeMessage.displayTime)}
+                      </time>
+                    </dd>
+                  </dl>
+
+                  {detail && detail.attachments.length > 0 ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-black/6 pt-1.5">
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted)]">
+                        <Paperclip className="size-3" aria-hidden="true" />
+                        附件
+                      </span>
+                      {detail.attachments.map((attachment, index) => (
+                        <span
+                          key={attachment.id ?? `${attachment.filename}-${index}`}
+                          className="inline-flex max-w-64 items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[11px] text-[var(--text-strong)] shadow-[var(--card-shadow)]"
+                        >
+                          <span className="truncate">{attachment.filename}</span>
+                          {attachment.size !== null ? (
+                            <span className="shrink-0 text-[var(--muted)]">{formatByteSize(attachment.size)}</span>
+                          ) : null}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               </div>
-            </>
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-[var(--surface-muted)]/35 px-5 text-center text-[13px] text-[var(--muted)]">
-              <Mail className="size-5 opacity-60" aria-hidden="true" />
-              <span>选择上方邮件查看详情</span>
+
+              {readSyncError ? (
+                <div role="alert" className="mt-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-[12px] leading-5 text-red-800">
+                  自动标记已读失败：{readSyncError}
+                </div>
+              ) : null}
             </div>
-          )}
-        </section>
-      </div>
+
+            <div className="relative min-h-0 flex-1 overflow-hidden bg-white">
+              {isDetailLoading ? (
+                <div className="flex h-full items-center justify-center text-[13px] text-[var(--muted)]">
+                  <RefreshCw className="mr-2 size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  正在加载邮件正文
+                </div>
+              ) : detailError ? (
+                <div className="scrollbar-thin h-full overflow-y-auto overscroll-contain p-4">
+                  <div role="alert" className="flex items-start justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] leading-5 text-red-800">
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{detailError}</span>
+                    <button
+                      type="button"
+                      onClick={() => openMessage(selectedSummary)}
+                      className="shrink-0 rounded-md px-2 py-0.5 font-medium transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+                    >
+                      重试
+                    </button>
+                  </div>
+                </div>
+              ) : iframeSrcDoc ? (
+                <iframe
+                  ref={detailFrameRef}
+                  key={`${detail?.id ?? selectedSummary.id}-${showRemoteImages ? 'img' : 'noimg'}`}
+                  title={activeSubject}
+                  sandbox="allow-same-origin"
+                  srcDoc={iframeSrcDoc}
+                  onLoad={(event) => {
+                    attachFrameDocument(event.currentTarget, true)
+                  }}
+                  className="absolute inset-0 block h-full w-full border-0 bg-white"
+                />
+              ) : (
+                <div
+                  key={detail?.id ?? selectedSummary.id}
+                  onScroll={(event) => handleDetailBodyScroll(event.currentTarget)}
+                  className="scrollbar-thin h-full overflow-y-auto overscroll-contain px-5 py-4 [scrollbar-gutter:stable]"
+                >
+                  <pre className="m-0 whitespace-pre-wrap break-words font-sans text-[14px] font-normal leading-6 text-[var(--text-strong)] select-text">
+                    {detail?.text?.trim() ? detail.text : '暂无正文内容'}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </>
+        ) : null}
+      </dialog>
 
       <EmailLinkConfirmDialog
         pendingLink={pendingLink}
-        onClose={() => setPendingLink(null)}
+        onClose={clearPendingLink}
       />
     </div>
   )
