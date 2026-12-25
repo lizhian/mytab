@@ -26,6 +26,7 @@ import {
   sortInboxEmails,
   toggleEmailDetailHeaderMode,
   validateEmailConfig,
+  wrapEmailMessageSrcDoc,
   type EmailMessageDetail,
 } from '../src/lib/email.ts'
 
@@ -746,4 +747,21 @@ test('Email links accept only absolute HTTP, HTTPS, and mailto URLs', () => {
     'file:///mail', 'ftp://mail.example.com', 'blob:https://mail.example.com/id', '']) {
     assert.equal(safeEmailLinkUrl(link), null)
   }
+})
+
+test('Email iframe srcdoc avoids collapsing table columns and squishing table images', () => {
+  const bodyHtml = '<table><tr><th>Status</th></tr></table>'
+  const blocked = wrapEmailMessageSrcDoc(bodyHtml, false)
+  const allowed = wrapEmailMessageSrcDoc(bodyHtml, true)
+
+  assert.match(blocked, /overflow-wrap:break-word/)
+  assert.doesNotMatch(blocked, /overflow-wrap:anywhere/)
+  assert.doesNotMatch(blocked, /img,table\{max-width:100%\}/)
+  assert.doesNotMatch(blocked, /table\{max-width:100%\}/)
+  assert.match(blocked, /:where\(img:not\(table img\)\)\{max-width:100%;height:auto\}/)
+  assert.match(blocked, /<html style="[^"]*overflow:auto!important/)
+  assert.match(blocked, /img-src data:;/)
+  assert.match(allowed, /img-src data: http: https:;/)
+  assert.ok(blocked.endsWith(`${bodyHtml}</body></html>`))
+  assert.ok(allowed.endsWith(`${bodyHtml}</body></html>`))
 })

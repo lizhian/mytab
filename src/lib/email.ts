@@ -537,6 +537,12 @@ export function safeEmailLinkUrl(value: string): string | null {
   }
 }
 
+export function wrapEmailMessageSrcDoc(bodyHtml: string, loadRemoteImages: boolean): string {
+  const imageSources = loadRemoteImages ? 'data: http: https:' : 'data:'
+  const csp = `default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src ${imageSources}; font-src 'none'; media-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
+  return `<!doctype html><html style="position:static!important;overflow:auto!important;height:auto!important;min-height:100%!important"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><style>body{padding:16px 20px;color:#37352f;font-family:ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;line-height:1.6;overflow-wrap:break-word}:where(img:not(table img)){max-width:100%;height:auto}pre{white-space:pre-wrap}a[data-safe-href]{color:#2383e2;text-decoration:underline;cursor:pointer}</style></head><body style="position:static!important;min-height:100%!important;height:auto!important;overflow:visible!important;box-sizing:border-box!important;margin:0!important">${bodyHtml}</body></html>`
+}
+
 async function emailRequest(settings: EmailSettings, path: string, init: RequestInit) {
   const headers = new Headers(init.headers)
   headers.set('Authorization', `Bearer ${settings.apiKey.trim()}`)
